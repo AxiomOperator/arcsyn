@@ -75,7 +75,7 @@ The acceptance test has five steps.
 
 ## Milestone 4 · Event delivery and operations
 
-Use a transactional outbox worker to publish audit events under a versioned subject such as mesh.audit.v1.device. Set the message ID from the event UUID and mark delivery only after a broker acknowledgment. Handle duplicates and replay in each consumer. Consumers should track device revisions, detect gaps and reconcile against the authoritative record. Export selected events to Graylog. Keep traffic flow metadata separate from administrative actions. A controller cannot observe direct traffic by itself. Collect minimal authorized flow metadata at agents or gateways, set a retention policy, and exclude payloads and credentials.
+Use a transactional outbox worker to publish audit events under a versioned subject such as arcsyn.audit.v1.device. Set the message ID from the event UUID and mark delivery only after a broker acknowledgment. Handle duplicates and replay in each consumer. Consumers should track device revisions, detect gaps and reconcile against the authoritative record. Export selected events to Graylog. Keep traffic flow metadata separate from administrative actions. A controller cannot observe direct traffic by itself. Collect minimal authorized flow metadata at agents or gateways, set a retention policy, and exclude payloads and credentials.
 
 Before production, isolate migration and runtime database roles, protect audit history from updates, pin images, test restore and upgrade paths, and verify behavior during dependency outages. Document separate objectives for gateway failover, controller recovery and configuration expiry.
 

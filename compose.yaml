@@ -1,14 +1,14 @@
-name: mesh-control-lab
+name: arcsyn
 services:
   registry:
     build: .
     environment:
       LAB_ADMIN_USERNAME: ${LAB_ADMIN_USERNAME:-admin}
       LAB_ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?Run python3 lab.py first}
-      MESH_OVERLAY_PREFIX: ${MESH_OVERLAY_PREFIX:-100.96.0.0/16}
-      MESH_REFRESH_SECONDS: ${MESH_REFRESH_SECONDS:-30}
-      MESH_CONFIG_TTL_SECONDS: ${MESH_CONFIG_TTL_SECONDS:-300}
-      DATABASE_URL: postgres://mesh:${PG_SECRET:?Run python3 lab.py first}@db:5432/mesh
+      ARCSYN_OVERLAY_PREFIX: ${ARCSYN_OVERLAY_PREFIX:-100.96.0.0/16}
+      ARCSYN_REFRESH_SECONDS: ${ARCSYN_REFRESH_SECONDS:-30}
+      ARCSYN_CONFIG_TTL_SECONDS: ${ARCSYN_CONFIG_TTL_SECONDS:-300}
+      DATABASE_URL: postgres://arcsyn:${PG_SECRET:?Run python3 lab.py first}@db:5432/arcsyn
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -21,13 +21,13 @@ services:
   db:
     image: postgres:18
     environment:
-      POSTGRES_USER: mesh
-      POSTGRES_DB: mesh
+      POSTGRES_USER: arcsyn
+      POSTGRES_DB: arcsyn
       POSTGRES_PASSWORD: ${PG_SECRET:?Run python3 lab.py first}
     volumes:
       - postgres:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mesh -d mesh"]
+      test: ["CMD-SHELL", "pg_isready -U arcsyn -d arcsyn"]
       interval: 3s
       timeout: 3s
       retries: 30
@@ -38,7 +38,7 @@ services:
       target: agent
     profiles: [agent]
     environment:
-      MESH_SERVER: http://registry:8080
+      ARCSYN_SERVER: http://registry:8080
     volumes: ["agent-state:/state"]
     depends_on:
       registry:
@@ -58,10 +58,10 @@ services:
     user: "0:0"
     command: ["up"]
     environment:
-      MESH_SERVER: http://registry:8080
-      MESH_ENDPOINT: node-a:51820
+      ARCSYN_SERVER: http://registry:8080
+      ARCSYN_ENDPOINT: node-a:51820
       # Root-owned state: with every other capability dropped, root cannot write /state.
-      MESH_AGENT_DIR: /node-state
+      ARCSYN_AGENT_DIR: /node-state
     volumes: ["node-a-state:/node-state"]
     depends_on:
       registry:
@@ -74,10 +74,10 @@ services:
   node-b:
     <<: *tunnel-node
     environment:
-      MESH_SERVER: http://registry:8080
-      MESH_ENDPOINT: node-b:51820
+      ARCSYN_SERVER: http://registry:8080
+      ARCSYN_ENDPOINT: node-b:51820
       # Root-owned state: with every other capability dropped, root cannot write /state.
-      MESH_AGENT_DIR: /node-state
+      ARCSYN_AGENT_DIR: /node-state
     volumes: ["node-b-state:/node-state"]
   # Optional lab infrastructure. No host ports and no consumers yet.
   nats:
@@ -94,8 +94,8 @@ services:
     image: clickhouse/clickhouse-server:25.8
     profiles: [services]
     environment:
-      CLICKHOUSE_DB: mesh
-      CLICKHOUSE_USER: mesh
+      CLICKHOUSE_DB: arcsyn
+      CLICKHOUSE_USER: arcsyn
       CLICKHOUSE_PASSWORD: ${ANALYTICS_SECRET:?Run python3 lab.py first}
     volumes: ["events:/var/lib/clickhouse"]
     networks: [services]

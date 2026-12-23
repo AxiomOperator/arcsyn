@@ -49,8 +49,8 @@ jobs:
     needs: [rust, ui]
     env:
       # Short timers keep the tunnel test fast.
-      MESH_REFRESH_SECONDS: "3"
-      MESH_CONFIG_TTL_SECONDS: "12"
+      ARCSYN_REFRESH_SECONDS: "3"
+      ARCSYN_CONFIG_TTL_SECONDS: "12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

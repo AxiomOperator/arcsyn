@@ -1,8 +1,8 @@
-# Mesh Control · 0.1 lab
+# ArcSyn · 0.1 lab
 
-An independent start on a self-hosted WireGuard control plane. “Mesh Control” is a working directory and UI label. No NetBird code, APIs, client compatibility, production configuration or credentials are included.
+An independent start on a self-hosted WireGuard control plane. No NetBird code, APIs, client compatibility, production configuration or credentials are included.
 
-**This is a lab control plane.** It enrolls devices, records review decisions, and gives approved, explicitly peered Linux devices a WireGuard tunnel to each other. Use synthetic data and disposable machines on a trusted network. Devices enroll with the `mesh-agent` client, which generates the WireGuard key pair locally and sends only the public key. There is no port-level policy, NAT traversal, relay or routing to other networks yet.
+**This is a lab control plane.** It enrolls devices, records review decisions, and gives approved, explicitly peered Linux devices a WireGuard tunnel to each other. Use synthetic data and disposable machines on a trusted network. Devices enroll with the `arcsyn-agent` client, which generates the WireGuard key pair locally and sends only the public key. There is no port-level policy, NAT traversal, relay or routing to other networks yet.
 
 ## Run in a disposable local lab
 
@@ -16,20 +16,22 @@ docker compose logs -f registry
 
 On Windows, substitute `py -3 lab.py` for the first command. Wait for the registry listener message, then stop following logs with Ctrl+C. Open [the local registry](http://127.0.0.1:8080). Sign in as `admin` with the value of LAB_ADMIN_PASSWORD from the .env file. That password only creates the first administrator; manage accounts on the **Users** page afterwards. Keep this file private. On Windows the helper restricts its ACL to your account. The helper never changes existing values: run it again after an upgrade to add new settings. The same database password must be retained when reusing the PostgreSQL volume.
 
-1. Choose **Add device** and enter `lab-node-01`. Leave the public key blank. The registry shows a single-use enrollment key, valid for 24 hours, as a ready-made `mesh-agent enroll` command.
+**Upgrading from the Mesh Control name:** the Compose project, database account, binaries (`arcsyn`, `arcsyn-agent`), environment variables (`ARCSYN_*`), interface (`arcsyn0`) and credential prefixes all changed, so the renamed lab starts empty. Stop the old stack first with `docker compose -p mesh-control-lab down` (add `-v` to delete its synthetic data), then start as above and enroll devices again.
+
+1. Choose **Add device** and enter `lab-node-01`. Leave the public key blank. The registry shows a single-use enrollment key, valid for 24 hours, as a ready-made `arcsyn-agent enroll` command.
 2. Enroll with the lab agent container: `docker compose --profile agent run --rm agent enroll --key <key>`. The device moves from enrolling to pending. Open **Review**, compare the public key with the one the agent printed, select **Approved** and record a reason.
 3. Review the device again, quarantine it, then approve or permanently revoke it. Revocation reserves the name and public key in this lab.
 4. Open **Users**, add an account with the user role, then enroll a second device as that user: `docker compose --profile agent run --rm agent login --username <user> --name lab-node-02 --force`. The agent prompts for the password. Sign in to the console as that user to see **My devices**.
 5. Open **Audit log**. Verify the sequence, notes and actors.
 6. Try a real tunnel between two disposable containers: see [Tunnel lab](#tunnel-lab). A second tab submitting an old revision receives a conflict. Nothing is saved: the review reloads the current state and asks you to decide again.
 
-Stop with `docker compose down`. The registry finishes in-flight requests and exits on SIGTERM. Docker reports it healthy once `/healthz` answers. Named volumes remain. Remove the agent's saved key with `docker volume rm mesh-control-lab_agent-state`. No services need privileged mode, a TUN device or network administration rights. The lab publishes only the loopback HTTP port. Do not proxy it to other machines.
+Stop with `docker compose down`. The registry finishes in-flight requests and exits on SIGTERM. Docker reports it healthy once `/healthz` answers. Named volumes remain. Remove the agent's saved key with `docker volume rm arcsyn_agent-state`. No services need privileged mode, a TUN device or network administration rights. The lab publishes only the loopback HTTP port. Do not proxy it to other machines.
 
 Use `docker compose --profile services up -d` to additionally start isolated NATS JetStream, Valkey and ClickHouse instances. They have no host ports or application integrations in 0.1. Stop the whole set with `docker compose --profile services down`. The optional services are for local experimentation and need their own credentials, access controls and TLS before integration.
 
 ## Tunnel lab
 
-Approval gives a device an overlay address (from `MESH_OVERLAY_PREFIX`, default `100.96.0.0/16`) but no access. Two devices reach each other only after an administrator peers them: open **Review** on either device and use **Peers**. Both must be approved. Port-level rules are not implemented yet: peers can reach every port the other device listens on over the overlay.
+Approval gives a device an overlay address (from `ARCSYN_OVERLAY_PREFIX`, default `100.96.0.0/16`) but no access. Two devices reach each other only after an administrator peers them: open **Review** on either device and use **Peers**. Both must be approved. Port-level rules are not implemented yet: peers can reach every port the other device listens on over the overlay.
 
 The `tunnel` profile runs two agent containers, `node-a` and `node-b`, each with only the `NET_ADMIN` capability in its own network namespace. They do not change the host's network.
 
@@ -43,9 +45,9 @@ docker compose --profile tunnel up -d node-a node-b
 docker compose --profile tunnel exec node-a ping -c 3 <node-b address>
 ```
 
-`python3 tests/tunnel.py` automates this and checks each rule: pending gets nothing, approved without peering cannot connect, peering connects, quarantine cuts both sides, revocation survives restarts, and configurations expire when the registry is unreachable. Start the registry with `MESH_REFRESH_SECONDS=3 MESH_CONFIG_TTL_SECONDS=12` for a fast run.
+`python3 tests/tunnel.py` automates this and checks each rule: pending gets nothing, approved without peering cannot connect, peering connects, quarantine cuts both sides, revocation survives restarts, and configurations expire when the registry is unreachable. Start the registry with `ARCSYN_REFRESH_SECONDS=3 ARCSYN_CONFIG_TTL_SECONDS=12` for a fast run.
 
-Agents fetch their configuration every `MESH_REFRESH_SECONDS` (default 30), so access changes reach both sides within about one interval. An agent that cannot reach the registry keeps its last configuration for `MESH_CONFIG_TTL_SECONDS` (default 300) and then removes the interface. Lower values cut access faster when the registry is down; higher values ride out longer registry outages.
+Agents fetch their configuration every `ARCSYN_REFRESH_SECONDS` (default 30), so access changes reach both sides within about one interval. An agent that cannot reach the registry keeps its last configuration for `ARCSYN_CONFIG_TTL_SECONDS` (default 300) and then removes the interface. Lower values cut access faster when the registry is down; higher values ride out longer registry outages.
 
 ## Develop without Docker
 
@@ -65,22 +67,22 @@ DATABASE_URL=postgres://postgres:secret@127.0.0.1/postgres cargo test --locked -
 
 ## Agent
 
-`mesh-agent` enrolls a device. It never sends its private key, and it does not configure tunnels yet.
+`arcsyn-agent` enrolls a device. It never sends its private key, and it does not configure tunnels yet.
 
 ```sh
-cargo build --release --locked --features agent --bin mesh-agent
-mesh-agent enroll --server http://127.0.0.1:8080 --key <enrollment key>
-mesh-agent login --server http://127.0.0.1:8080 --username <user> [--name <device>]
-mesh-agent status
-sudo mesh-agent up --endpoint <reachable address>:51820   # Linux: run the tunnel
-sudo mesh-agent down
+cargo build --release --locked --features agent --bin arcsyn-agent
+arcsyn-agent enroll --server http://127.0.0.1:8080 --key <enrollment key>
+arcsyn-agent login --server http://127.0.0.1:8080 --username <user> [--name <device>]
+arcsyn-agent status
+sudo arcsyn-agent up --endpoint <reachable address>:51820   # Linux: run the tunnel
+sudo arcsyn-agent down
 ```
 
 - `enroll` uses a single-use key issued from **Add device** or **Review → New key**.
-- `login` signs in with a username and password (prompted, or `MESH_PASSWORD`), enrolls the device under that account and signs out. The device name defaults to the hostname.
-- Keys are stored in `%LOCALAPPDATA%\mesh-control` on Windows and `~/.config/mesh-control` elsewhere (override with `--state-dir` or `MESH_AGENT_DIR`). The private key file is readable only by the current user. `--force` replaces an existing enrollment with a new key pair.
+- `login` signs in with a username and password (prompted, or `ARCSYN_PASSWORD`), enrolls the device under that account and signs out. The device name defaults to the hostname.
+- Keys are stored in `%LOCALAPPDATA%\arcsyn` on Windows and `~/.config/arcsyn` elsewhere (override with `--state-dir` or `ARCSYN_AGENT_DIR`). The private key file is readable only by the current user. `--force` replaces an existing enrollment with a new key pair.
 - Enrollment also issues a device credential (`device.token`). `up` uses it to fetch the device's configuration; it is separate from any user account and stops working when the device is revoked. Devices enrolled before 0.2 have none: enroll them again with `--force`.
-- `up` is Linux only. It needs `CAP_NET_ADMIN` (usually root), iproute2 and wireguard-tools, and manages one interface (`mesh0` by default) with `ip` and `wg`. It always starts from a clean interface, applies only what the registry returns, removes the interface when the device is not approved or the configuration expires, and exits when the device is revoked. `--endpoint` publishes where peers can reach this device; omit it behind NAT and the device connects out to peers that publish one. Open the UDP listen port (51820 by default) in the host firewall.
+- `up` is Linux only. It needs `CAP_NET_ADMIN` (usually root), iproute2 and wireguard-tools, and manages one interface (`arcsyn0` by default) with `ip` and `wg`. It always starts from a clean interface, applies only what the registry returns, removes the interface when the device is not approved or the configuration expires, and exits when the device is revoked. `--endpoint` publishes where peers can reach this device; omit it behind NAT and the device connects out to peers that publish one. Open the UDP listen port (51820 by default) in the host firewall.
 - Building on Windows needs the Visual Studio C++ build tools. Without them, use the agent container described above.
 - The agent warns when the server URL is plain HTTP and not loopback: passwords and keys would cross the network unencrypted.
 
@@ -88,7 +90,7 @@ Run from the package root so static files resolve correctly. Edit the frontend w
 
 ## Verify
 
-With the registry running on port 8080, export LAB_ADMIN_USERNAME and LAB_ADMIN_PASSWORD into the test process, for example `export $(xargs < .env)` in a POSIX shell. Set MESH_URL to test a registry at another address. Use a disposable lab. Tests create persistent synthetic records.
+With the registry running on port 8080, export LAB_ADMIN_USERNAME and LAB_ADMIN_PASSWORD into the test process, for example `export $(xargs < .env)` in a POSIX shell. Set ARCSYN_URL to test a registry at another address. Use a disposable lab. Tests create persistent synthetic records.
 
 ```sh
 python3 tests/registry.py

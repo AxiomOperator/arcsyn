@@ -784,7 +784,7 @@ mod api_tests {
             let (status, device) = lab.json("POST", "/api/enroll", Some(body), None).await;
             assert_eq!(status, StatusCode::CREATED, "{device}");
             let token = device["device_token"].as_str().unwrap().to_owned();
-            assert!(token.starts_with("mcd_"));
+            assert!(token.starts_with("asd_"));
             enrolled.push((device["id"].as_str().unwrap().to_owned(), token));
         }
         let [(a, ta), (b, tb)] = <[(String, String); 2]>::try_from(enrolled).unwrap();
@@ -800,7 +800,7 @@ mod api_tests {
 
         // Only device credentials work, and only for enrolled devices.
         assert_eq!(get(&admin, None).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(get("mcd_unknown", None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(get("asd_unknown", None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(
             lab.call("POST", "/api/agent/sync", Some(json!({})), None)
                 .await

@@ -180,7 +180,7 @@ mod tests {
     }
     #[test]
     fn interface_names() {
-        assert!(valid_interface_name("mesh0"));
+        assert!(valid_interface_name("arcsyn0"));
         for s in ["", "a b", "sixteen-chars-xx", "../x"] {
             assert!(!valid_interface_name(s), "{s}");
         }

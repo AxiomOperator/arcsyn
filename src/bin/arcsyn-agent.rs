@@ -1,4 +1,4 @@
-//! Mesh Control agent: enrolls this device and keeps its tunnel in the desired state.
+//! ArcSyn agent: enrolls this device and keeps its tunnel in the desired state.
 //!
 //! The `WireGuard` key pair is generated here and the private key never leaves this
 //! machine. Only the public key is sent. `up` applies the registry's configuration
@@ -23,13 +23,13 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 #[derive(Parser)]
 #[command(
-    name = "mesh-agent",
+    name = "arcsyn-agent",
     version,
-    about = "Enroll this device with a Mesh Control registry and run its tunnel"
+    about = "Enroll this device with an ArcSyn registry and run its tunnel"
 )]
 struct Cli {
     /// Directory for this device's private key and enrollment record.
-    #[arg(long, env = "MESH_AGENT_DIR", global = true)]
+    #[arg(long, env = "ARCSYN_AGENT_DIR", global = true)]
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
@@ -40,10 +40,10 @@ enum Command {
     /// Enroll with a single-use key that an administrator issued for this device.
     Enroll {
         /// Registry address, for example <http://127.0.0.1:8080>
-        #[arg(long, env = "MESH_SERVER")]
+        #[arg(long, env = "ARCSYN_SERVER")]
         server: String,
         /// Enrollment key from the admin UI.
-        #[arg(long, env = "MESH_ENROLLMENT_KEY", hide_env_values = true)]
+        #[arg(long, env = "ARCSYN_ENROLLMENT_KEY", hide_env_values = true)]
         key: String,
         /// Replace an existing enrollment with a new key pair.
         #[arg(long)]
@@ -52,7 +52,7 @@ enum Command {
     /// Sign in with a username and password, then enroll this device.
     Login {
         /// Registry address, for example <http://127.0.0.1:8080>
-        #[arg(long, env = "MESH_SERVER")]
+        #[arg(long, env = "ARCSYN_SERVER")]
         server: String,
         #[arg(long, short)]
         username: String,
@@ -69,14 +69,14 @@ enum Command {
     /// Linux only; needs `CAP_NET_ADMIN`, iproute2 and wireguard-tools.
     Up {
         /// Interface name.
-        #[arg(long, default_value = "mesh0")]
+        #[arg(long, default_value = "arcsyn0")]
         interface: String,
         /// UDP port the interface listens on.
         #[arg(long, default_value_t = 51820)]
         listen_port: u16,
         /// host:port where peers can reach this device. Omit if peers cannot reach it
         /// directly; it then connects out to peers that publish an endpoint.
-        #[arg(long, env = "MESH_ENDPOINT")]
+        #[arg(long, env = "ARCSYN_ENDPOINT")]
         endpoint: Option<String>,
         /// Sync and apply once, then exit and leave the interface in place.
         #[arg(long)]
@@ -84,7 +84,7 @@ enum Command {
     },
     /// Remove the tunnel interface.
     Down {
-        #[arg(long, default_value = "mesh0")]
+        #[arg(long, default_value = "arcsyn0")]
         interface: String,
     },
 }
@@ -106,8 +106,7 @@ fn default_state_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     };
-    base.unwrap_or_else(|| PathBuf::from("."))
-        .join("mesh-control")
+    base.unwrap_or_else(|| PathBuf::from(".")).join("arcsyn")
 }
 
 /// A WireGuard-compatible (clamped Curve25519) key pair, base64-encoded.
@@ -281,7 +280,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let name = name
                 .or_else(hostname)
                 .ok_or("Could not determine this computer's hostname. Pass --name.")?;
-            let password = match std::env::var("MESH_PASSWORD") {
+            let password = match std::env::var("ARCSYN_PASSWORD") {
                 Ok(p) => p,
                 Err(_) => rpassword::prompt_password(format!("Password for {username}: "))
                     .map_err(|e| format!("Could not read the password: {e}"))?,
@@ -534,7 +533,7 @@ async fn up(
     };
     let record: Record = serde_json::from_str(&read(
         "device.json",
-        "Not enrolled. Run mesh-agent enroll or login first.",
+        "Not enrolled. Run arcsyn-agent enroll or login first.",
     )?)
     .map_err(|e| format!("Could not read the enrollment record: {e}"))?;
     let token = read(

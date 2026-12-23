@@ -2,7 +2,7 @@
 import base64, json, os, secrets, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-base = os.environ.get("MESH_URL", "http://127.0.0.1:8080").rstrip("/") + "/"
+base = os.environ.get("ARCSYN_URL", "http://127.0.0.1:8080").rstrip("/") + "/"
 url = base + "api/"
 admin_name = os.environ.get("LAB_ADMIN_USERNAME", "admin").strip()
 admin_password = os.environ["LAB_ADMIN_PASSWORD"].strip()

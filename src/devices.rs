@@ -154,7 +154,7 @@ async fn issue_key(
     .execute(&mut **tx)
     .await
     .map_err(storage)?;
-    let key = format!("mce_{}", random_token());
+    let key = format!("ase_{}", random_token());
     let expires_at: String = sqlx::query_scalar(
         "INSERT INTO enrollment_keys(key_hash,device_id,created_by,expires_at)
         VALUES ($1,$2,$3,now() + make_interval(hours => $4))

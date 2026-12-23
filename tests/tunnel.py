@@ -2,7 +2,7 @@
 
 Start the lab with short timers first, from the directory containing compose.yaml:
 
-    MESH_REFRESH_SECONDS=3 MESH_CONFIG_TTL_SECONDS=12 docker compose --profile tunnel up -d --build registry
+    ARCSYN_REFRESH_SECONDS=3 ARCSYN_CONFIG_TTL_SECONDS=12 docker compose --profile tunnel up -d --build registry
     python3 tests/tunnel.py
 
 Needs LAB_ADMIN_PASSWORD (and LAB_ADMIN_USERNAME if not admin). Creates synthetic
@@ -11,9 +11,9 @@ Changes nothing outside the containers' own network namespaces.
 """
 import json, os, secrets, subprocess, time, urllib.error, urllib.request
 
-server = os.environ.get("MESH_URL", "http://127.0.0.1:8080").rstrip("/")
-refresh = int(os.environ.get("MESH_REFRESH_SECONDS", "3"))
-ttl = int(os.environ.get("MESH_CONFIG_TTL_SECONDS", "12"))
+server = os.environ.get("ARCSYN_URL", "http://127.0.0.1:8080").rstrip("/")
+refresh = int(os.environ.get("ARCSYN_REFRESH_SECONDS", "3"))
+ttl = int(os.environ.get("ARCSYN_CONFIG_TTL_SECONDS", "12"))
 compose = ["docker", "compose", "--profile", "tunnel"]
 
 def call(path, payload=None, token=None, method=None):
@@ -43,7 +43,7 @@ def wait(description, condition, timeout=refresh * 4 + 10):
     raise SystemExit(f"Timed out after {timeout}s waiting until {description}")
 
 def has_interface(node):
-    return sh("exec", "-T", node, "ip", "link", "show", "dev", "mesh0", check=False).returncode == 0
+    return sh("exec", "-T", node, "ip", "link", "show", "dev", "arcsyn0", check=False).returncode == 0
 
 def pings(node, address):
     return sh("exec", "-T", node, "ping", "-c", "1", "-W", "1", address, check=False).returncode == 0
@@ -87,7 +87,7 @@ print("4. Quarantine removes access on both sides")
 decide("node-b", "quarantined")
 cut = wait("node-a can no longer reach node-b", lambda: not pings("node-a", address["node-b"]))
 wait("node-b's interface is removed", lambda: not has_interface("node-b"))
-peers = sh("exec", "-T", "node-a", "wg", "show", "mesh0", "peers").stdout.split()
+peers = sh("exec", "-T", "node-a", "wg", "show", "arcsyn0", "peers").stdout.split()
 assert peers == [], peers
 decide("node-b", "approved")
 wait("access returns after reapproval", lambda: pings("node-a", address["node-b"]))

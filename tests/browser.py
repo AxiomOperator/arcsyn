@@ -2,7 +2,7 @@
 from playwright.sync_api import sync_playwright
 import base64, json, os, re, secrets, urllib.request
 
-server = os.environ.get("MESH_URL", "http://127.0.0.1:8080").rstrip("/")
+server = os.environ.get("ARCSYN_URL", "http://127.0.0.1:8080").rstrip("/")
 admin_name = os.environ.get("LAB_ADMIN_USERNAME", "admin").strip()
 admin_password = os.environ["LAB_ADMIN_PASSWORD"].strip()
 
@@ -44,8 +44,8 @@ with sync_playwright() as p:
     dialog.get_by_label("Hostname").fill(name)
     dialog.get_by_role("button", name="Add device").click()
     command = tab.get_by_label("Enrollment command").inner_text()
-    key = re.search(r"--key (mce_\S+)", command).group(1)
-    assert command.startswith(f"mesh-agent enroll --server {server} "), command
+    key = re.search(r"--key (ase_\S+)", command).group(1)
+    assert command.startswith(f"arcsyn-agent enroll --server {server} "), command
     tab.get_by_role("button", name="Done").click()
     row_of(name).get_by_text("enrolling").wait_for()
 

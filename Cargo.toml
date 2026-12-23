@@ -1,21 +1,21 @@
 [package]
-name = "mesh-control"
+name = "arcsyn"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-default-run = "mesh-control"
+default-run = "arcsyn"
 
 [features]
-# Builds the mesh-agent enrollment client. The registry image does not need it.
+# Builds the arcsyn-agent enrollment client. The registry image does not need it.
 agent = ["dep:reqwest", "dep:clap", "dep:rpassword", "dep:x25519-dalek"]
 
 [[bin]]
-name = "mesh-control"
+name = "arcsyn"
 path = "src/main.rs"
 
 [[bin]]
-name = "mesh-agent"
-path = "src/bin/mesh-agent.rs"
+name = "arcsyn-agent"
+path = "src/bin/arcsyn-agent.rs"
 required-features = ["agent"]
 
 [dependencies]

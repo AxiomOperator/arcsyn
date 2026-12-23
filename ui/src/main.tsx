@@ -169,7 +169,7 @@ function Logo() {
       <span className="p-2 bg-teal-800 rounded-xl text-white">
         <Network size={20} />
       </span>
-      Mesh Control
+      ArcSyn
     </div>
   );
 }
@@ -202,8 +202,7 @@ function SignIn({
         <div>
           <h1 className="text-2xl">Sign in</h1>
           <p className="mt-1 text-slate-500 text-sm">
-            Review device enrollments and audit decisions. Tunnels are disabled
-            in this lab.
+            Enroll devices, review them and decide which ones connect.
           </p>
         </div>
         <label>
@@ -438,7 +437,7 @@ function EnrollmentKey({
       </p>
       <Command
         label="Enrollment command"
-        text={`mesh-agent enroll --server ${location.origin} --key ${issued.enrollment_key}`}
+        text={`arcsyn-agent enroll --server ${location.origin} --key ${issued.enrollment_key}`}
       />
       <p className="text-sm text-slate-500">
         The agent creates the device's WireGuard key pair locally and sends only
@@ -889,8 +888,8 @@ function Devices() {
         <div>
           <h1>Devices</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Issue enrollment keys, review public keys and record decisions.
-            Tunnels are disabled in this lab.
+            Issue enrollment keys, review devices and peer approved ones to give
+            them a tunnel.
           </p>
         </div>
         <Button onClick={() => setAdding(true)}>
@@ -1013,7 +1012,7 @@ function MyDevices() {
       <div className="mt-4 max-w-2xl">
         <Command
           label="Agent sign-in command"
-          text={`mesh-agent login --server ${location.origin} --username ${me.username}`}
+          text={`arcsyn-agent login --server ${location.origin} --username ${me.username}`}
         />
       </div>
       <Panel>

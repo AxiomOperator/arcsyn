@@ -18,7 +18,7 @@ use crate::devices::{Device, record};
 use crate::{Result, storage};
 
 /// Prefix for device credentials, so they are never mistaken for user sessions.
-pub const DEVICE_TOKEN_PREFIX: &str = "mcd_";
+pub const DEVICE_TOKEN_PREFIX: &str = "asd_";
 
 /// Overlay network settings, read once at startup.
 #[derive(Clone, Debug)]
@@ -33,18 +33,18 @@ pub struct Network {
 }
 impl Network {
     pub async fn from_env(pool: &PgPool) -> Network {
-        let raw = std::env::var("MESH_OVERLAY_PREFIX").unwrap_or_else(|_| "100.96.0.0/16".into());
+        let raw = std::env::var("ARCSYN_OVERLAY_PREFIX").unwrap_or_else(|_| "100.96.0.0/16".into());
         let (prefix, prefix_len, family): (String, i32, i32) =
             sqlx::query_as("SELECT ($1::cidr)::text, masklen($1::cidr), family($1::cidr)")
                 .bind(&raw)
                 .fetch_one(pool)
                 .await
                 .unwrap_or_else(|_| {
-                    panic!("MESH_OVERLAY_PREFIX {raw:?} must be a network prefix such as 100.96.0.0/16, with no host bits set")
+                    panic!("ARCSYN_OVERLAY_PREFIX {raw:?} must be a network prefix such as 100.96.0.0/16, with no host bits set")
                 });
         assert!(
             family == 4 && (8..=30).contains(&prefix_len),
-            "MESH_OVERLAY_PREFIX must be an IPv4 prefix from /8 to /30"
+            "ARCSYN_OVERLAY_PREFIX must be an IPv4 prefix from /8 to /30"
         );
         let seconds = |name: &str, default: u64| {
             std::env::var(name).map_or(default, |v| {
@@ -52,15 +52,15 @@ impl Network {
                     .unwrap_or_else(|_| panic!("{name} must be a whole number of seconds"))
             })
         };
-        let refresh_seconds = seconds("MESH_REFRESH_SECONDS", 30);
-        let ttl_seconds = seconds("MESH_CONFIG_TTL_SECONDS", 300);
+        let refresh_seconds = seconds("ARCSYN_REFRESH_SECONDS", 30);
+        let ttl_seconds = seconds("ARCSYN_CONFIG_TTL_SECONDS", 300);
         assert!(
             (2..=3600).contains(&refresh_seconds),
-            "MESH_REFRESH_SECONDS must be between 2 and 3600"
+            "ARCSYN_REFRESH_SECONDS must be between 2 and 3600"
         );
         assert!(
             ttl_seconds >= refresh_seconds * 3,
-            "MESH_CONFIG_TTL_SECONDS must be at least three refresh intervals"
+            "ARCSYN_CONFIG_TTL_SECONDS must be at least three refresh intervals"
         );
         println!(
             "Overlay {prefix}; agents refresh every {refresh_seconds}s; configurations expire after {ttl_seconds}s"
@@ -82,7 +82,7 @@ pub async fn allocate(
     net: &Network,
 ) -> Result<()> {
     // Serialize allocation so two approvals cannot pick the same address.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('mesh-control.address-allocation'))")
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('arcsyn.address-allocation'))")
         .execute(&mut **tx)
         .await
         .map_err(storage)?;
