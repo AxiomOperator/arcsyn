@@ -1,6 +1,6 @@
 # Feature comparison: ArcSyn and NetBird
 
-Compares ArcSyn at commit `074a810` (0.1 lab) with NetBird as documented on 2026-12-23. NetBird is a mature, production overlay network. ArcSyn is an early, independent lab build that uses NetBird only as a feature reference (see [architecture](docs/architecture.md)). Read this chart as a gap analysis, not a like-for-like product comparison.
+Compares ArcSyn ([versions](#versions) below) with NetBird as documented on 2026-12-23. NetBird is a mature, production overlay network. ArcSyn is an early, independent lab build that uses NetBird only as a feature reference (see [architecture](docs/architecture.md)). Read this chart as a gap analysis, not a like-for-like product comparison.
 
 **Legend**
 
@@ -14,9 +14,20 @@ Compares ArcSyn at commit `074a810` (0.1 lab) with NetBird as documented on 2026
 
 The **NetBird** column describes the free, self-hosted Community Edition unless marked 💲. ArcSyn has no paid tiers.
 
+## Versions
+
+Each ArcSyn component is versioned independently as major.minor.bugfix. While a major version is 0 (lab stage), incompatible changes bump minor and are marked **Breaking**. Rules: [AGENTS.md](AGENTS.md).
+
+| Component | Version | Covers |
+|---|---|---|
+| Backend | 0.3.0 | Registry server, API, database migrations |
+| Frontend | 0.4.0 | Admin console (`ui/`) |
+| Agent | 0.3.0 | `arcsyn-agent` device client |
+| Deployment | 0.4.0 | Dockerfile, Compose file, `lab.py` |
+
 ## Summary
 
-| Area | NetBird | ArcSyn 0.1 |
+| Area | NetBird | ArcSyn (lab) |
 |---|---|---|
 | Maturity | Production, many platforms | Lab: synthetic data, disposable hosts |
 | Tunnels | Peer-to-peer WireGuard with NAT traversal and relay | WireGuard between Linux peers that can reach each other directly |
@@ -184,6 +195,7 @@ The **NetBird** column describes the free, self-hosted Community Edition unless 
 | Terraform provider | ✅ | ❌ | |
 | Ansible collection | ✅ | ❌ | |
 | MCP server | ✅ | ❌ | |
+| Component versions and change log in the console | ❔ | ✅ | ArcSyn: admin **Change log** page, built from this file |
 | Configuration versioning | ❔ | ✅ | ArcSyn configs carry a content hash; agents apply only changes |
 
 ## 12. Fail-safe behavior
@@ -207,6 +219,43 @@ NetBird's sources read do not describe these behaviors, so this section covers A
 5. **Routes to LANs and split DNS.** Milestone 3.
 6. **Event delivery.** The outbox exists; a JetStream worker is Milestone 4.
 7. **License, packaging and a public API.** Needed before others can adopt or automate it.
+
+## Change log
+
+Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first three commits.
+
+### Backend
+
+- **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Renamed to ArcSyn. Binary `arcsyn`; environment variables `ARCSYN_*`; credential prefixes `asd_` (device) and `ase_` (enrollment). Existing device credentials stop working: enroll devices again.
+- **0.2.0** (2026-12-23, `074a810`): Device credentials issued at enrollment; overlay address allocation on first approval (migration 0004); peerings as the access grant; `/api/agent/sync` desired state with refresh and expiry.
+- **0.1.0** (`c398eec`): Device registry with review decisions, revisions and audit log; local accounts with admin and user roles; sessions; sign-in throttling; enrollment keys.
+
+### Frontend
+
+- **0.4.0** (2026-12-23): **Change log** page for administrators, showing each component's version and history from comparison.md as of the build. The navigation scrolls sideways on phones instead of widening the page.
+- **0.3.0** (2026-12-23, `521c9aa`): Renamed to ArcSyn; replaced the stale "Tunnels are disabled" copy.
+- **0.2.0** (2026-12-23, `074a810`): Address column; connection details and Peers section in the review dialog. Fix: table rows keyed by device, so a re-sort can no longer open the wrong device's review.
+- **0.1.0** (`c398eec`): Sign-in, devices table, review dialog, enrollment keys, audit log, users page, user-role view.
+
+### Agent
+
+- **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Renamed `arcsyn-agent`; interface `arcsyn0`; state folder `~/.config/arcsyn`; environment variables `ARCSYN_*`. Enroll again after upgrading.
+- **0.2.0** (2026-12-23, `074a810`): Stores the device credential; `up` and `down` run the WireGuard tunnel on Linux and fail closed.
+- **0.1.0** (`c398eec`): `enroll` by key, `login` by password, `status`; key pair generated on the device.
+
+### Deployment
+
+- **0.4.0** (2026-12-23): The image build bundles comparison.md into the console for the change log page.
+- **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Compose project `arcsyn` and database account `arcsyn`; the lab starts empty. Stop the old stack with `docker compose -p mesh-control-lab down`.
+- **0.2.0** (2026-12-23, `074a810`): `tunnel` profile with `node-a` and `node-b`; agent image ships iproute2, wireguard-tools and ping.
+- **0.1.0** (`c398eec`): Registry and PostgreSQL 18 stack, `agent` and `services` profiles, `lab.py` secret generator.
+
+### Project
+
+- 2026-12-23: AGENTS.md defines the change-log entry format the console parses; `tests/browser.py` checks the change log page against comparison.md.
+- 2026-12-23: Added AGENTS.md rules for versioning and this change log; manifests now report the component versions (the agent has its own `AGENT_VERSION`). No component version change.
+- 2026-12-23 (`521c9aa`): Added this comparison with NetBird.
+- 2026-12-23 (`074a810`): `tests/tunnel.py` WireGuard acceptance test, run in CI.
 
 ## Sources
 

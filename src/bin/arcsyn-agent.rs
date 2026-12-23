@@ -21,10 +21,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use x25519_dalek::{PublicKey, StaticSecret};
 
+/// Versioned independently of the registry; see comparison.md.
+const AGENT_VERSION: &str = "0.3.0";
+
 #[derive(Parser)]
 #[command(
     name = "arcsyn-agent",
-    version,
+    version = AGENT_VERSION,
     about = "Enroll this device with an ArcSyn registry and run its tunnel"
 )]
 struct Cli {

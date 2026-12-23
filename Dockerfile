@@ -3,6 +3,8 @@ WORKDIR /ui
 COPY ui/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
+# The console bundles its change log from comparison.md.
+COPY comparison.md /comparison.md
 RUN npm run build
 
 FROM rust:1.90-bookworm AS control

@@ -1,6 +1,7 @@
 """Optional Chromium smoke test. Creates lab records and one test user."""
 from playwright.sync_api import sync_playwright
 import base64, json, os, re, secrets, urllib.request
+from pathlib import Path
 
 server = os.environ.get("ARCSYN_URL", "http://127.0.0.1:8080").rstrip("/")
 admin_name = os.environ.get("LAB_ADMIN_USERNAME", "admin").strip()
@@ -117,6 +118,14 @@ with sync_playwright() as p:
     assert tab.evaluate("document.documentElement.scrollWidth<=innerWidth")
     tab.set_viewport_size({"width": 1280, "height": 800})
 
+    # The change log page shows each component's version from comparison.md.
+    versions = dict(re.findall(r"^\| (\w+) \| (\d+\.\d+\.\d+) \|", (Path(__file__).parent.parent / "comparison.md").read_text(encoding="utf-8"), re.M))
+    assert {"Backend", "Frontend", "Agent", "Deployment"} <= versions.keys(), versions
+    tab.get_by_role("link", name="Change log").click()
+    for component, version in versions.items():
+        tab.get_by_role("heading", name=f"{component} {version}").wait_for()
+    tab.get_by_text("Breaking").first.wait_for()
+
     # A session rejected mid-way returns to the sign-in screen.
     tab.route("**/api/devices", lambda route: route.fulfill(status=401, body="Sign in to continue."))
     tab.get_by_role("link", name="Audit log").click()
@@ -129,6 +138,7 @@ with sync_playwright() as p:
     tab.get_by_role("heading", name="My devices").wait_for()
     assert tab.get_by_label("Agent sign-in command").inner_text().endswith(f"--username {member}")
     assert tab.get_by_role("link", name="Users").count() == 0
+    assert tab.get_by_role("link", name="Change log").count() == 0
     member_token = post("login", {"username": member, "password": member_password})["token"]
     laptop = "laptop-" + secrets.token_hex(3)
     post("enroll", {"name": laptop, "public_key": new_key()}, member_token)
@@ -140,5 +150,5 @@ with sync_playwright() as p:
 
     assert not errors, errors
     browser.close()
-    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, users, "
+    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, change log, users, "
           "mobile layout, session expiry and user-role view")

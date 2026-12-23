@@ -46,8 +46,10 @@ import {
   Users as UsersIcon,
   Copy,
   Check,
+  ScrollText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { changelog } from "./changelog";
 import "./style.css";
 
 const states = [
@@ -277,7 +279,7 @@ function Shell() {
           <div className="my-4">
             <Logo />
           </div>
-          <nav className="flex self-stretch max-sm:order-last max-sm:w-full min-h-12 gap-3">
+          <nav className="flex self-stretch max-sm:order-last max-sm:w-full min-h-12 gap-3 max-sm:gap-0 overflow-x-auto">
             <Link to="/" activeOptions={{ exact: true }}>
               <Monitor size={16} /> {admin ? "Devices" : "My devices"}
             </Link>
@@ -288,6 +290,9 @@ function Shell() {
                 </Link>
                 <Link to="/users">
                   <UsersIcon size={16} /> Users
+                </Link>
+                <Link to="/changelog">
+                  <ScrollText size={16} /> Change log
                 </Link>
               </>
             )}
@@ -1093,6 +1098,96 @@ function Audit() {
     </>
   );
 }
+/** Renders `code` and **bold** spans from change-log notes; links keep their text. */
+function Inline({ text }: { text: string }) {
+  const plain = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  return plain.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) =>
+    part.startsWith("`") ? (
+      <code key={i} className="text-xs bg-slate-100 rounded px-1 py-0.5">
+        {part.slice(1, -1)}
+      </code>
+    ) : part.startsWith("**") ? (
+      <strong key={i}>{part.slice(2, -2)}</strong>
+    ) : (
+      part
+    ),
+  );
+}
+function Changelog() {
+  const versioned = changelog.filter((c) => c.version);
+  return (
+    <>
+      <h1>Change log</h1>
+      <p className="mt-1 text-slate-500 text-sm">
+        Each component is versioned independently as major.minor.bugfix. From
+        comparison.md, as of this build.
+      </p>
+      {changelog.length === 0 ? (
+        <Panel>
+          <p className="p-6">This build has no change log.</p>
+        </Panel>
+      ) : (
+        <>
+          <div className="mt-6 grid gap-3 grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
+            {versioned.map((c) => (
+              <a
+                key={c.name}
+                href={"#" + c.name.toLowerCase()}
+                className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-teal-700"
+              >
+                <span className="text-sm text-slate-500">{c.name}</span>
+                <p className="text-2xl font-bold font-mono">{c.version}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  <Inline text={c.covers ?? ""} />
+                </p>
+              </a>
+            ))}
+          </div>
+          {changelog.map((c) => (
+            <Panel key={c.name}>
+              <h2
+                id={c.name.toLowerCase()}
+                className="px-5 py-4 border-b border-slate-100 text-lg font-semibold flex items-baseline gap-3"
+              >
+                {c.name}
+                {c.version && (
+                  <span className="text-sm font-mono text-slate-500">
+                    {c.version}
+                  </span>
+                )}
+              </h2>
+              {c.releases.map((r, i) => (
+                <article
+                  key={i}
+                  className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-x-5 gap-y-2"
+                >
+                  <div className="w-36 max-sm:w-full shrink-0 space-y-1">
+                    {r.version && (
+                      <p className="font-mono font-semibold">{r.version}</p>
+                    )}
+                    {r.breaking && (
+                      <span className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold bg-rose-100 text-rose-800">
+                        Breaking
+                      </span>
+                    )}
+                    <p className="text-xs text-slate-500">
+                      {r.date && <time dateTime={r.date}>{r.date}</time>}
+                      {r.date && r.commit && " · "}
+                      {r.commit && <code>{r.commit}</code>}
+                    </p>
+                  </div>
+                  <p className="min-w-0 flex-1 text-sm break-words">
+                    <Inline text={r.notes} />
+                  </p>
+                </article>
+              ))}
+            </Panel>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
 function PasswordField({ label }: { label: string }) {
   const [value, setValue] = useState("");
   return (
@@ -1330,6 +1425,15 @@ const router = createRouter({
       component: () => (
         <AdminOnly>
           <Users />
+        </AdminOnly>
+      ),
+    }),
+    createRoute({
+      getParentRoute: () => root,
+      path: "/changelog",
+      component: () => (
+        <AdminOnly>
+          <Changelog />
         </AdminOnly>
       ),
     }),

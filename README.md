@@ -1,4 +1,6 @@
-# ArcSyn · 0.1 lab
+# ArcSyn lab
+
+Component versions and the change log are in [comparison.md](comparison.md#versions).
 
 An independent start on a self-hosted WireGuard control plane. No NetBird code, APIs, client compatibility, production configuration or credentials are included.
 
