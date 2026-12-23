@@ -1,0 +1,30 @@
+{
+  "name": "mesh-control-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "@tanstack/react-router": "^1.130.0",
+    "@tanstack/react-query": "^5.85.0",
+    "@tanstack/react-table": "^8.21.3",
+    "lucide-react": "^0.542.0",
+    "clsx": "^2.1.1",
+    "class-variance-authority": "^0.7.1",
+    "tailwind-merge": "^3.3.1",
+    "@radix-ui/react-slot": "^1.2.3"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "~5.9.2",
+    "@tailwindcss/vite": "^4.1.13",
+    "tailwindcss": "^4.1.13",
+    "vite": "^7.1.3",
+    "@vitejs/plugin-react": "^5.0.2"
+  }
+}

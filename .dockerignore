@@ -1,0 +1,10 @@
+.env
+.env.*
+.git
+target
+ui/node_modules
+ui/dist
+__pycache__
+*.log
+.github
+.codegraph

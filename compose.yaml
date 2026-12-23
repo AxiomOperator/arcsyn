@@ -1,0 +1,74 @@
+name: mesh-control-lab
+services:
+  registry:
+    build: .
+    environment:
+      LAB_ADMIN_USERNAME: ${LAB_ADMIN_USERNAME:-admin}
+      LAB_ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?Run python3 lab.py first}
+      DATABASE_URL: postgres://mesh:${PG_SECRET:?Run python3 lab.py first}@db:5432/mesh
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: mesh
+      POSTGRES_DB: mesh
+      POSTGRES_PASSWORD: ${PG_SECRET:?Run python3 lab.py first}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mesh -d mesh"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  # Optional enrollment client for lab tests. Its private key stays in the agent-state volume.
+  agent:
+    build:
+      context: .
+      target: agent
+    profiles: [agent]
+    environment:
+      MESH_SERVER: http://registry:8080
+    volumes: ["agent-state:/state"]
+    depends_on:
+      registry:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+  # Optional lab infrastructure. No host ports and no consumers yet.
+  nats:
+    image: nats:2.11-alpine
+    profiles: [services]
+    command: ["-js","-sd","/data"]
+    volumes: ["jetstream:/data"]
+    networks: [services]
+  valkey:
+    image: valkey/valkey:8-alpine
+    profiles: [services]
+    networks: [services]
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [services]
+    environment:
+      CLICKHOUSE_DB: mesh
+      CLICKHOUSE_USER: mesh
+      CLICKHOUSE_PASSWORD: ${ANALYTICS_SECRET:?Run python3 lab.py first}
+    volumes: ["events:/var/lib/clickhouse"]
+    networks: [services]
+networks:
+  services:
+    internal: true
+volumes:
+  postgres:
+  agent-state:
+  jetstream:
+  events:

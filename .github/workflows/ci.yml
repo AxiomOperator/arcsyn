@@ -1,0 +1,72 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features -- --include-ignored
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+  lab:
+    runs-on: ubuntu-latest
+    needs: [rust, ui]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - run: python3 lab.py
+      - run: docker compose up --build -d --wait
+      - name: API and browser tests
+        run: |
+          set -a; . ./.env; set +a
+          python3 tests/registry.py
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 tests/browser.py
+      - name: Agent enrollment
+        run: |
+          set -a; . ./.env; set +a
+          docker compose --profile agent build agent
+          docker compose --profile agent run --rm -T agent --help
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v
