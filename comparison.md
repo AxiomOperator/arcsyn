@@ -20,10 +20,10 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 
 | Component | Version | Covers |
 |---|---|---|
-| Backend | 0.3.0 | Registry server, API, database migrations |
-| Frontend | 0.6.0 | Admin console (`ui/`) |
-| Agent | 0.3.0 | `arcsyn-agent` device client |
-| Deployment | 0.4.0 | Dockerfile, Compose file, `lab.py` |
+| Backend | 0.4.0 | Registry server, API, database migrations |
+| Frontend | 0.7.0 | Admin console (`ui/`) |
+| Agent | 0.4.0 | `arcsyn-agent` device client |
+| Deployment | 0.5.0 | Dockerfile, Compose file, `lab.py` |
 
 ## Summary
 
@@ -32,9 +32,9 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 | Maturity | Production, many platforms | Lab: synthetic data, disposable hosts |
 | Tunnels | Peer-to-peer WireGuard with NAT traversal and relay | WireGuard between Linux peers that can reach each other directly |
 | Identity | Embedded local users plus external OIDC IdPs and MFA | Local username and password accounts |
-| Access control | Group policies with protocols, ports and posture checks | Device-to-device peering after mandatory approval |
+| Access control | Group policies with protocols, ports and posture checks | Group rules with protocols and ports after mandatory approval, enforced by the receiving device |
 | Networks and DNS | Routes, Networks resources, exit nodes, private DNS | Overlay addresses only |
-| Audit | Activity events; streaming 💲 | Transactional audit log with outbox; no streaming |
+| Audit | Activity events; streaming 💲 | Transactional audit log of devices, accounts, sign-ins, groups and rules, with outbox; no streaming |
 
 ## 1. Project and licensing
 
@@ -81,7 +81,7 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 | Feature | NetBird | ArcSyn | Notes |
 |---|---|---|---|
 | WireGuard data plane | ✅ | ✅ | |
-| Peer-to-peer mesh | ✅ | ✅ | ArcSyn: only between peered devices |
+| Peer-to-peer mesh | ✅ | ✅ | ArcSyn: only between devices a rule connects |
 | NAT traversal (ICE/STUN) | ✅ | ❌ | ArcSyn: at least one side of each pair needs a reachable `--endpoint` |
 | Signal service | ✅ | ❌ | ArcSyn peers learn endpoints from the registry |
 | Relay fallback | ✅ | ❌ | NetBird Cloud has geo-distributed relays; self-hosted runs one relay; external relays 💲 |
@@ -105,7 +105,7 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 | User invites | 💲 | ❌ | NetBird: Cloud. ArcSyn: an admin creates the account and shares the password |
 | User approval | ✅ | ❌ | ArcSyn accounts exist only when an admin creates them |
 | Disable account / reset password | ❔ | ✅ | ArcSyn ends the account's sessions when either happens |
-| Sign-in lockout | ❔ | 🟡 | ArcSyn: 5 failures per username block it for 15 minutes; resets on restart |
+| Sign-in lockout | ❔ | ✅ | ArcSyn: more than 5 attempts per username in 15 minutes are refused; stored in the database, so it survives restarts |
 | API tokens / service users | 🟡 | ❌ | NetBird docs read mention a personal access token for the setup API |
 | Same accounts for console and client | ✅ | ✅ | `arcsyn-agent login` uses console accounts |
 
@@ -135,16 +135,16 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 
 | Feature | NetBird | ArcSyn | Notes |
 |---|---|---|---|
-| Default deny | 🟡 | ✅ | NetBird creates a full-mesh "Default" policy and recommends deleting it. ArcSyn approval grants nothing until devices are peered |
-| Groups | ✅ | ❌ | |
-| Policies between groups | ✅ | ❌ | ArcSyn: pairwise device peering only |
-| Protocol and port rules | ✅ | ❌ | ArcSyn peers can reach every port on each other |
-| Port ranges | ✅ (v0.48+) | ❌ | |
-| Unidirectional rules | ✅ | ❌ | ArcSyn peering is symmetric |
+| Default deny | 🟡 | ✅ | NetBird creates a full-mesh "Default" policy and recommends deleting it. ArcSyn approval grants nothing until a rule connects the device's groups |
+| Groups | ✅ | ✅ | ArcSyn: manual membership; IdP groups are not synced |
+| Policies between groups | ✅ | ✅ | ArcSyn: replaced pairwise peering in Backend 0.4.0 |
+| Protocol and port rules | ✅ | ✅ | ArcSyn: TCP, UDP, ICMP or all; up to 32 ports or ranges per rule |
+| Port ranges | ✅ (v0.48+) | ✅ | |
+| Unidirectional rules | ✅ | ✅ | ArcSyn rules always are: replies flow back, new connections only from source to destination. Bidirectional access takes two rules |
 | Posture checks | 🟡 💲 | ❌ | NetBird: client version, OS version, country/region, network range, running process, certificate; pricing lists them under Business |
 | Mid-session re-evaluation | ✅ | 🟡 | NetBird posture checks (v0.74+). ArcSyn: state changes reach both peers within one refresh interval |
 | EDR / MDM integration | 💲 | ❌ | NetBird: CrowdStrike, SentinelOne, Intune and others |
-| Host firewall management | ❔ | ❌ | |
+| Host firewall management | ❔ | 🟡 | ArcSyn: the agent filters traffic arriving on its tunnel interface with nftables (Linux); other interfaces are untouched |
 | Visual access graph | ✅ | ❌ | NetBird Control Center |
 
 ## 8. Networking, routing and DNS
@@ -176,9 +176,9 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 
 | Feature | NetBird | ArcSyn | Notes |
 |---|---|---|---|
-| Audit / activity log | ✅ 💲 | ✅ | NetBird pricing lists audit logging from Team. ArcSyn records every device decision, enrollment and peering with its actor |
+| Audit / activity log | ✅ 💲 | ✅ | NetBird pricing lists audit logging from Team. ArcSyn records device decisions, enrollment and group changes, account changes, sign-ins and sign-outs, and group and rule changes, each with its actor |
 | Audit written atomically with the change | ❔ | ✅ | ArcSyn: decision, audit event and outbox entry in one transaction |
-| Account changes audited | ❔ | 🟡 | ArcSyn logs these to stderr only |
+| Account changes audited | ❔ | ✅ | ArcSyn: creation, disable and enable, password reset, sign-in (failed attempts only for existing accounts), lockout and sign-out |
 | Audit / event streaming | 💲 | ❌ | NetBird: Datadog, S3, Firehose, SentinelOne, Splunk, Wazuh, generic HTTP. ArcSyn has an outbox but no delivery worker |
 | Traffic / flow events | 💲 | ❌ | |
 | Agent last-seen and endpoint | ✅ | ✅ | |
@@ -207,18 +207,19 @@ NetBird's sources read do not describe these behaviors, so this section covers A
 |---|---|
 | Configuration expiry | Agents keep a configuration for at most `ARCSYN_CONFIG_TTL_SECONDS` (default 300) without reaching the registry, then remove the interface |
 | No offline restore | `arcsyn-agent up` deletes leftover interfaces at start and applies only fresh state |
-| Destination-side enforcement | A quarantined or revoked device is dropped from its peers' configurations, not only its own |
+| Destination-side enforcement | A quarantined or revoked device is dropped from its peers' configurations, not only its own. Each device's agent admits only the traffic its inbound rules allow |
+| Firewall before tunnel | The agent loads its access rules before configuring WireGuard, and removes the interface if they cannot be loaded. Agents that do not report the `firewall` capability get no peers |
 | Measured cut-off | Quarantine removed access in 3.7 s with a 3 s refresh in `tests/tunnel.py` |
 | Revocation on restart | A revoked agent exits and refuses to restore access after restart |
 
 ## Biggest gaps, in suggested order
 
 1. **NAT traversal and relay.** Without them, peers behind NAT cannot connect. This is the largest practical gap.
-2. **Port-level policy and groups.** Peering is all-or-nothing between two devices.
-3. **Windows and macOS tunnels.** The first release target in `docs/architecture.md` is Windows endpoints.
-4. **External SSO with MFA.** Planned as Entra ID in Milestone 1.
-5. **Routes to LANs and split DNS.** Milestone 3.
-6. **Event delivery.** The outbox exists; a JetStream worker is Milestone 4.
+2. **Windows and macOS tunnels.** The first release target in `docs/architecture.md` is Windows endpoints. The agent builds on Windows (`scripts/build-windows-agent.ps1`) but runs no tunnel there.
+3. **External SSO with MFA.** Planned as Entra ID in Milestone 1.
+4. **Routes to LANs and split DNS.** Milestone 3.
+5. **Event delivery.** The outbox exists; a JetStream worker is Milestone 4.
+6. **Posture checks and IdP group sync.** Groups are managed by hand.
 7. **License, packaging and a public API.** Needed before others can adopt or automate it.
 
 ## Change log
@@ -227,13 +228,15 @@ Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first t
 
 ### Backend
 
+- **0.4.0** (2026-12-23) **Breaking:** Groups and access rules replace pairwise peering (migration 0005 drops `peerings`; recreate access as rules). `/api/groups`, `/api/groups/{id}/members` and `/api/rules` replace `/api/devices/{id}/peers`. `/api/agent/sync` returns peers only to agents that report the `firewall` capability, and adds `firewall.inbound`. The audit log now records account creation, disable and enable, password resets, sign-ins, lockouts, sign-outs and group and rule changes (`admin_events` with an outbox); `/api/audit` returns both kinds with a `kind` field. The sign-in lockout is stored in the database, so it survives restarts.
 - **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Renamed to ArcSyn. Binary `arcsyn`; environment variables `ARCSYN_*`; credential prefixes `asd_` (device) and `ase_` (enrollment). Existing device credentials stop working: enroll devices again.
 - **0.2.0** (2026-12-23, `074a810`): Device credentials issued at enrollment; overlay address allocation on first approval (migration 0004); peerings as the access grant; `/api/agent/sync` desired state with refresh and expiry.
 - **0.1.0** (`c398eec`): Device registry with review decisions, revisions and audit log; local accounts with admin and user roles; sessions; sign-in throttling; enrollment keys.
 
 ### Frontend
 
-- **0.6.0** (2026-12-23): Restyled to the Arcsyn brand (`brand/brand.md`): navy header with the reverse logo, full primary logo on sign-in, Space Grotesk headings, Inter text, DM Mono data, brand state colors, navy primary buttons, rust marking the current page and selection, Oxide and Peach focus rings, and the brand favicons. Fonts and logos ship as files under `ui/src/brand/`, so the CSP needs no change. Dark mode is the default, using the brand dark palette; a theme menu in the header and on sign-in switches between Light, Dark and System, remembered per browser and applied before first paint (shadcn/ui Vite pattern). Account states show as labelled pills. Fix: the change log tab bar no longer shows a vertical scrollbar on Windows.
+- **0.7.0** (2026-12-23): **Access** page for groups and port rules; the review dialog's Groups section replaces Peers. The audit log shows account, sign-in, group and rule events alongside device decisions. The logo's text alternative reads ArcSyn.
+- **0.6.0** (2026-12-23, `cff9b99`): Restyled to the ArcSyn brand (`brand/brand.md`): navy header with the reverse logo, full primary logo on sign-in, Space Grotesk headings, Inter text, DM Mono data, brand state colors, navy primary buttons, rust marking the current page and selection, Oxide and Peach focus rings, and the brand favicons. Fonts and logos ship as files under `ui/src/brand/`, so the CSP needs no change. Dark mode is the default, using the brand dark palette; a theme menu in the header and on sign-in switches between Light, Dark and System, remembered per browser and applied before first paint (shadcn/ui Vite pattern). Account states show as labelled pills. Fix: the change log tab bar no longer shows a vertical scrollbar on Windows.
 - **0.5.0** (2026-12-23, `004277c`): Change log shows one tab per component, including Project, with only the selected history visible. The version cards open their tab; arrow keys, Home and End move between tabs.
 - **0.4.0** (2026-12-23, `6344afc`): **Change log** page for administrators, showing each component's version and history from comparison.md as of the build. The navigation scrolls sideways on phones instead of widening the page.
 - **0.3.0** (2026-12-23, `521c9aa`): Renamed to ArcSyn; replaced the stale "Tunnels are disabled" copy.
@@ -242,12 +245,14 @@ Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first t
 
 ### Agent
 
+- **0.4.0** (2026-12-23) **Breaking:** Enforces inbound access rules with nftables on the tunnel interface, loaded before WireGuard; fails closed when they cannot be applied. Needs `nft` (the nftables package) on the device. Reports the `firewall` capability, so older agents get no peers from Backend 0.4.0: upgrade agents.
 - **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Renamed `arcsyn-agent`; interface `arcsyn0`; state folder `~/.config/arcsyn`; environment variables `ARCSYN_*`. Enroll again after upgrading.
 - **0.2.0** (2026-12-23, `074a810`): Stores the device credential; `up` and `down` run the WireGuard tunnel on Linux and fail closed.
 - **0.1.0** (`c398eec`): `enroll` by key, `login` by password, `status`; key pair generated on the device.
 
 ### Deployment
 
+- **0.5.0** (2026-12-23): The agent image ships nftables.
 - **0.4.0** (2026-12-23, `6344afc`): The image build bundles comparison.md into the console for the change log page.
 - **0.3.0** (2026-12-23, `521c9aa`) **Breaking:** Compose project `arcsyn` and database account `arcsyn`; the lab starts empty. Stop the old stack with `docker compose -p mesh-control-lab down`.
 - **0.2.0** (2026-12-23, `074a810`): `tunnel` profile with `node-a` and `node-b`; agent image ships iproute2, wireguard-tools and ping.
@@ -255,9 +260,12 @@ Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first t
 
 ### Project
 
-- 2026-12-23: `tests/browser.py` checks the dark default, the theme menu, persistence across a reload and that the theme script loads before the app.
-- 2026-12-23: Recaptured `docs/registry.png` with the new styling.
-- 2026-12-23: `tests/browser.py` checks each change log tab, keyboard navigation and the version cards.
+- 2026-12-23: `scripts/build-windows-agent.ps1` builds `arcsyn-agent.exe` on a Windows machine, checking for Rust and the MSVC build tools first.
+- 2026-12-23: `tests/tunnel.py` tests port rules end to end: no rule means no access, only the named port opens, ICMP needs its own rule, the reverse direction stays closed. `tests/browser.py` covers the Access page and admin audit entries.
+- 2026-12-23: AGENTS.md requires that every change worth tracing is recorded in the audit log.
+- 2026-12-23 (`cff9b99`): `tests/browser.py` checks the dark default, the theme menu, persistence across a reload and that the theme script loads before the app.
+- 2026-12-23 (`cff9b99`): Recaptured `docs/registry.png` with the new styling.
+- 2026-12-23 (`004277c`): `tests/browser.py` checks each change log tab, keyboard navigation and the version cards.
 - 2026-12-23 (`6344afc`): AGENTS.md defines the change-log entry format the console parses; `tests/browser.py` checks the change log page against comparison.md.
 - 2026-12-23 (`6344afc`): Added AGENTS.md rules for versioning and this change log; manifests now report the component versions (the agent has its own `AGENT_VERSION`). No component version change.
 - 2026-12-23 (`521c9aa`): Added this comparison with NetBird.

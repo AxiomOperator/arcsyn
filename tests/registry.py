@@ -69,9 +69,13 @@ assert set_state(2, "quarantined") == 200
 assert set_state(3, "approved") == 200
 assert set_state(4, "revoked") == 200
 assert set_state(5, "approved") == 409
-events = [e for e in call("audit", token=admin)[1] if e["device_id"] == row["id"]]
+events = [e for e in call("audit", token=admin)[1] if e.get("device_id") == row["id"]]
 assert [e["revision"] for e in events] == [5, 4, 3, 2, 1]
 assert all(e["actor"] == admin_name for e in events)
+# Sign-ins are audited for existing accounts only; unknown usernames are not logged.
+actions = {(e["action"], e["subject"]) for e in call("audit", token=admin)[1] if e["kind"] == "admin"}
+assert {("sign_in.failed", admin_name), ("sign_in.succeeded", admin_name)} <= actions, actions
+assert not any(subject == ghost["username"] for _, subject in actions)
 
 # Enrollment keys: issued when no public key is given, single use, replaceable
 status, issued = call("devices", {"name": "ek-"+tag}, admin)
@@ -117,4 +121,4 @@ assert call(f"users/{admin_id}", {"disabled": True}, admin)[0] == 409
 assert call("logout", {}, admin)[0] == 204
 assert call("me", token=admin)[0] == 401
 print("PASS: sessions, roles, throttling, headers, validation, uniqueness, concurrency, "
-      "transitions, audit, enrollment keys and agent enrollment")
+      "transitions, audit (devices and sign-ins), enrollment keys and agent enrollment")

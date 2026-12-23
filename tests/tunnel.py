@@ -6,7 +6,8 @@ Start the lab with short timers first, from the directory containing compose.yam
     python3 tests/tunnel.py
 
 Needs LAB_ADMIN_PASSWORD (and LAB_ADMIN_USERNAME if not admin). Creates synthetic
-devices, revokes one, and briefly stops the registry to test configuration expiry.
+devices, groups and rules, revokes a device, and briefly stops the registry to test
+configuration expiry.
 Changes nothing outside the containers' own network namespaces.
 """
 import json, os, secrets, subprocess, time, urllib.error, urllib.request
@@ -48,6 +49,21 @@ def has_interface(node):
 def pings(node, address):
     return sh("exec", "-T", node, "ping", "-c", "1", "-W", "1", address, check=False).returncode == 0
 
+def connects(node, address, port):
+    """Open a TCP connection over the tunnel and read the listener's greeting."""
+    script = f"exec 3<>/dev/tcp/{address}/{port} && head -c 2 <&3"
+    result = sh("exec", "-T", node, "timeout", "2", "bash", "-c", script, check=False)
+    return result.returncode == 0 and result.stdout == "ok"
+
+def listen(node, port):
+    """A tiny TCP server in the agent container, answering "ok" to every connection."""
+    server = ("use IO::Socket::INET; $s = IO::Socket::INET->new(LocalPort => shift, Listen => 5, "
+              "ReuseAddr => 1) or die $!; while ($c = $s->accept) { print $c 'ok'; close $c }")
+    sh("exec", "-d", "-T", node, "perl", "-e", server, str(port))
+
+def has_rules(node):
+    return sh("exec", "-T", node, "nft", "list", "table", "inet", "arcsyn_arcsyn0", check=False).returncode == 0
+
 def running(node):
     return bool(sh("ps", "-q", "--status", "running", node).stdout.strip())
 
@@ -71,40 +87,59 @@ wait("both agents checked in", lambda: all(device(n)["last_seen"] for n in ids))
 time.sleep(refresh)
 assert not has_interface("node-a") and not has_interface("node-b")
 
-print("2. Approved devices without a peering get an address but cannot reach each other")
+print("2. Approved devices in no rule get an address and a closed firewall")
 decide("node-a", "approved")
 decide("node-b", "approved")
 address = {n: device(n)["address"] for n in ids}
+for node in ids:
+    for port in (8080, 9090):
+        listen(node, port)
 wait("both interfaces up", lambda: has_interface("node-a") and has_interface("node-b"))
-assert not pings("node-a", address["node-b"])
+assert has_rules("node-a") and has_rules("node-b")
+assert not connects("node-a", address["node-b"], 8080)
 
-print("3. Peering connects them")
-call(f"devices/{ids['node-a']}/peers", {"peer": ids["node-b"]}, admin)
-wait("node-a reaches node-b over the tunnel", lambda: pings("node-a", address["node-b"]))
-assert pings("node-b", address["node-a"])
+print("3. A rule allows exactly what it names, in one direction")
+group = {}
+for name, node in (("clients", "node-a"), ("web", "node-b")):
+    group[name] = call("groups", {"name": f"{name}-{tag}", "description": "tunnel test"}, admin)["id"]
+    call(f"groups/{group[name]}/members", {"device": ids[node]}, admin)
+call("rules", {"source_group": group["clients"], "destination_group": group["web"],
+               "protocol": "tcp", "ports": "8080"}, admin)
+wait("node-a reaches node-b on TCP 8080", lambda: connects("node-a", address["node-b"], 8080))
+assert not connects("node-a", address["node-b"], 9090), "a port the rule does not name"
+assert not pings("node-a", address["node-b"]), "ICMP without an ICMP rule"
+assert not connects("node-b", address["node-a"], 8080), "the reverse direction"
+icmp = call("rules", {"source_group": group["clients"], "destination_group": group["web"],
+                      "protocol": "icmp"}, admin)["id"]
+wait("an ICMP rule allows ping", lambda: pings("node-a", address["node-b"]))
+assert not pings("node-b", address["node-a"]), "ICMP in the reverse direction"
+call(f"rules/{icmp}", method="DELETE", token=admin)
+wait("deleting the rule stops ping", lambda: not pings("node-a", address["node-b"]))
+assert connects("node-a", address["node-b"], 8080)
 
 print("4. Quarantine removes access on both sides")
 decide("node-b", "quarantined")
-cut = wait("node-a can no longer reach node-b", lambda: not pings("node-a", address["node-b"]))
-wait("node-b's interface is removed", lambda: not has_interface("node-b"))
+cut = wait("node-a can no longer reach node-b", lambda: not connects("node-a", address["node-b"], 8080))
+wait("node-b's interface and rules are removed", lambda: not has_interface("node-b") and not has_rules("node-b"))
 peers = sh("exec", "-T", "node-a", "wg", "show", "arcsyn0", "peers").stdout.split()
 assert peers == [], peers
 decide("node-b", "approved")
-wait("access returns after reapproval", lambda: pings("node-a", address["node-b"]))
+wait("access returns after reapproval", lambda: connects("node-a", address["node-b"], 8080))
 
 print("5. Revocation is final, including after a restart")
 decide("node-b", "revoked")
 wait("node-b's agent stops", lambda: not running("node-b"))
-wait("node-a drops node-b", lambda: not pings("node-a", address["node-b"]))
+wait("node-a drops node-b", lambda: not connects("node-a", address["node-b"], 8080))
 sh("up", "-d", "node-b")
 wait("restarted node-b's agent stops again", lambda: not running("node-b"))
 assert "was revoked" in sh("logs", "--tail", "5", "node-b").stdout
 
 print("6. A configuration expires when the registry is unreachable")
 sh("stop", "registry")
-expired = wait("node-a removes its interface", lambda: not has_interface("node-a"), timeout=ttl + refresh * 2 + 15)
+expired = wait("node-a removes its interface and rules",
+               lambda: not has_interface("node-a") and not has_rules("node-a"), timeout=ttl + refresh * 2 + 15)
 sh("start", "registry")
 wait("node-a comes back after the registry returns", lambda: has_interface("node-a"), timeout=60)
 
-print(f"PASS: tunnel acceptance. Quarantine cut access in {cut:.1f}s "
+print(f"PASS: tunnel acceptance with port rules. Quarantine cut access in {cut:.1f}s "
       f"(refresh {refresh}s); configuration expired {expired:.1f}s after the registry stopped (TTL {ttl}s)")

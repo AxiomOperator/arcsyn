@@ -29,23 +29,27 @@ Registry operations require a bearer session token from POST /api/login. The con
 | Method and path | Request | Response |
 |---|---|---|
 | GET /healthz | None | Process liveness only |
-| POST /api/login | username, password | token, expires_at, user. 401 on bad credentials, 429 after repeated failures |
+| POST /api/login | username, password | token, expires_at, user. 401 on bad credentials, 429 after more than 5 attempts for the username in 15 minutes (kept across restarts) |
 | POST /api/logout | Session | 204 |
 | GET /api/me | Session | username and role |
 | GET /api/me/devices | Session | Devices the account enrolled from the agent |
 | POST /api/enroll | public_key, and either enrollment_key or (session and name) | 201 pending device and its device_token, shown once. 401 for an invalid, used or expired key |
-| POST /api/agent/sync | Device credential. Optional endpoint (host:port) | Desired state: device, version, refresh_seconds, expires_in_seconds, interface (address, only when approved) and peers (approved devices peered with this one). Records last_seen and endpoint |
+| POST /api/agent/sync | Device credential. Optional endpoint (host:port), capabilities | Desired state: device, version, refresh_seconds, expires_in_seconds, interface (address, only when approved), peers (approved devices a rule connects to this one, in either direction) and firewall.inbound (for each rule whose destination group includes this device: source addresses, protocol, ports). Peers and rules only when capabilities include `firewall`. Records last_seen and endpoint |
 | GET /api/devices | Admin | Devices with identifiers, names, public keys, states, revisions and owners |
 | POST /api/devices | Admin. name, optional public_key | Without a key: 201 enrolling, plus enrollment_key and expires_at. With a key: 201 pending. 409 names the duplicate field |
 | POST /api/devices/{id}/enrollment-key | Admin | New key for an enrolling device; cancels the previous one. 409 otherwise |
 | POST /api/devices/{id}/decisions | Admin. revision, state, reason | Updated record or 409 on stale or invalid transition. First approval assigns an overlay address; 409 when the prefix is full |
-| GET, POST /api/devices/{id}/peers | Admin. peer | Peer list; 201 on create. 400 for self, 409 for revoked or existing. Both devices get a new revision and audit entry |
-| DELETE /api/devices/{id}/peers/{peer} | Admin | 204, or 404 when not peered |
-| GET /api/audit | Admin | Latest 200 committed events, newest first |
+| GET, POST /api/groups | Admin. name, optional description | Groups with members; 201 on create. 409 for a duplicate name |
+| DELETE /api/groups/{id} | Admin | 204. 409 while a rule uses it. Each member gets a new revision and audit entry |
+| POST /api/groups/{id}/members | Admin. device | Updated group, 201. 409 for revoked devices or existing members. The device gets a new revision and audit entry |
+| DELETE /api/groups/{id}/members/{device} | Admin | 204, or 404 when not a member. The device gets a new revision and audit entry |
+| GET, POST /api/rules | Admin. source_group, destination_group, protocol (tcp, udp, icmp, all), optional ports, description | Rules; 201 on create. Ports such as "22, 443, 8000-8100", only for TCP and UDP, stored sorted and merged. 409 for a duplicate |
+| DELETE /api/rules/{id} | Admin | 204, or 404 |
+| GET /api/audit | Admin | Latest 200 committed events, newest first. `kind: device` entries carry state and reason; `kind: admin` entries carry action, subject and detail |
 | GET, POST /api/users | Admin. username, password, role | Account list; 201 on create |
 | POST /api/users/{id} | Admin. disabled and/or password | Updated account. Ends its other sessions. 409 when disabling yourself |
 
-Devices created without a key start enrolling; only enrollment moves them to pending, and they may be revoked. Pending devices may be approved or revoked. Approved devices may be quarantined or revoked. Quarantined devices may be reapproved or revoked. Revoked records are terminal. A peering is the current, coarse policy grant: an approved device receives only approved devices it is peered with. Port and protocol grants must replace it before production. 
+Devices created without a key start enrolling; only enrollment moves them to pending, and they may be revoked. Pending devices may be approved or revoked. Approved devices may be quarantined or revoked. Quarantined devices may be reapproved or revoked. Revoked records are terminal. Access rules are the policy grant: an approved device receives as peers only approved devices a rule connects it to, and its agent drops tunnel traffic that no rule names as inbound to it. Agents that do not report the `firewall` capability get no peers, so an agent that cannot enforce rules is never given access.
 
 ## Milestone 1 · Identity and enrollment
 

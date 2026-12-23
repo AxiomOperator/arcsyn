@@ -1,10 +1,6 @@
 //! User accounts, password sign-in and server-side sessions. The admin UI and the
 //! agent share this flow: POST /api/login returns a bearer session token.
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::sync::LazyLock;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
@@ -22,11 +18,13 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{AppState, Failure, Result, storage};
+use crate::events::{SYSTEM, admin_event};
+use crate::{Failure, Result, storage};
 
 pub const SESSION_HOURS: i32 = 12;
-const MAX_FAILURES: u32 = 5;
-const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Sign-in attempts allowed per username within the window before it is blocked.
+const MAX_ATTEMPTS: i64 = 5;
+const LOCKOUT_MINUTES: i32 = 15;
 const USER_JSON: &str = "jsonb_build_object('id',id,'username',username,'role',role,'disabled',disabled,'created_at',created_at)";
 
 /// The signed-in account, inserted into request extensions by `require_session`.
@@ -102,31 +100,6 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
         .to_string()
 });
 
-/// Per-username failed sign-in counter. In memory: resets on restart.
-#[derive(Clone, Default)]
-pub struct Limiter(Arc<Mutex<HashMap<String, (u32, Instant)>>>);
-impl Limiter {
-    fn blocked(&self, user: &str) -> bool {
-        let map = self.0.lock().expect("limiter lock");
-        map.get(user)
-            .is_some_and(|(n, t)| *n >= MAX_FAILURES && t.elapsed() < FAILURE_WINDOW)
-    }
-    fn failed(&self, user: &str) {
-        let mut map = self.0.lock().expect("limiter lock");
-        if map.len() > 10_000 {
-            map.retain(|_, (_, t)| t.elapsed() < FAILURE_WINDOW);
-        }
-        let entry = map.entry(user.to_owned()).or_insert((0, Instant::now()));
-        if entry.1.elapsed() >= FAILURE_WINDOW {
-            *entry = (0, Instant::now());
-        }
-        entry.0 += 1;
-    }
-    fn succeeded(&self, user: &str) {
-        self.0.lock().expect("limiter lock").remove(user);
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Credentials {
@@ -155,11 +128,34 @@ pub struct UserChange {
 }
 
 pub async fn login(
-    State(state): State<AppState>,
+    State(pool): State<PgPool>,
     Json(input): Json<Credentials>,
 ) -> Result<Json<Value>> {
     let username = input.username.trim().to_ascii_lowercase();
-    if state.limiter.blocked(&username) {
+    // Count the attempt before checking the password, so parallel guesses count too.
+    // Kept in the database, so the limit survives restarts.
+    let attempt: i64 =
+        sqlx::query_scalar("INSERT INTO sign_in_attempts(username) VALUES ($1) RETURNING id")
+            .bind(&username)
+            .fetch_one(&pool)
+            .await
+            .map_err(storage)?;
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sign_in_attempts
+        WHERE username=$1 AND attempted_at > now() - make_interval(mins => $2)",
+    )
+    .bind(&username)
+    .bind(LOCKOUT_MINUTES)
+    .fetch_one(&pool)
+    .await
+    .map_err(storage)?;
+    if recent > MAX_ATTEMPTS {
+        // Refused attempts do not extend the block.
+        sqlx::query("DELETE FROM sign_in_attempts WHERE id=$1")
+            .bind(attempt)
+            .execute(&pool)
+            .await
+            .map_err(storage)?;
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             "Too many failed sign-in attempts. Wait 15 minutes and try again.",
@@ -168,23 +164,53 @@ pub async fn login(
     let row: Option<(Uuid, String, String, bool)> =
         sqlx::query_as("SELECT id,password_hash,role,disabled FROM users WHERE username=$1")
             .bind(&username)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&pool)
             .await
             .map_err(storage)?;
-    let account = if let Some((id, hash, role, disabled)) = row {
-        (verify_password(input.password, hash).await && !disabled).then_some((id, role))
+    let (account, failure) = if let Some((id, hash, role, disabled)) = row {
+        let verified = verify_password(input.password, hash).await;
+        match (verified, disabled) {
+            (true, false) => (Some((id, role)), ""),
+            (true, true) => (None, "The account is disabled."),
+            (false, _) => (None, "Incorrect password."),
+        }
     } else {
         verify_password(input.password, DUMMY_HASH.clone()).await;
-        None
+        (None, "")
     };
     let Some((id, role)) = account else {
-        state.limiter.failed(&username);
         eprintln!("Failed sign-in for {username:?}");
+        sqlx::query(
+            "DELETE FROM sign_in_attempts WHERE attempted_at < now() - make_interval(mins => $1)",
+        )
+        .bind(LOCKOUT_MINUTES)
+        .execute(&pool)
+        .await
+        .map_err(storage)?;
+        // Audit only existing accounts: unknown names are attacker-chosen text.
+        if !failure.is_empty() {
+            admin_event(&pool, "anonymous", "sign_in.failed", &username, failure).await?;
+            if recent == MAX_ATTEMPTS {
+                admin_event(
+                    &pool,
+                    SYSTEM,
+                    "sign_in.locked",
+                    &username,
+                    "Blocked for 15 minutes after 5 failed attempts.",
+                )
+                .await?;
+            }
+        }
         return Err((StatusCode::UNAUTHORIZED, "Incorrect username or password."));
     };
-    state.limiter.succeeded(&username);
+    let mut tx = pool.begin().await.map_err(storage)?;
+    sqlx::query("DELETE FROM sign_in_attempts WHERE username=$1")
+        .bind(&username)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage)?;
     let token = random_token();
@@ -196,9 +222,11 @@ pub async fn login(
     .bind(digest(&token))
     .bind(id)
     .bind(SESSION_HOURS)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(storage)?;
+    admin_event(&mut *tx, &username, "sign_in.succeeded", &username, "").await?;
+    tx.commit().await.map_err(storage)?;
     Ok(Json(json!({
         "token": token,
         "expires_at": expires_at,
@@ -266,11 +294,21 @@ pub async fn logout(
     Extension(actor): Extension<Actor>,
     State(pool): State<PgPool>,
 ) -> Result<StatusCode> {
+    let mut tx = pool.begin().await.map_err(storage)?;
     sqlx::query("DELETE FROM sessions WHERE token_hash=$1")
         .bind(&actor.token_hash)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage)?;
+    admin_event(
+        &mut *tx,
+        &actor.username,
+        "session.signed_out",
+        &actor.username,
+        "",
+    )
+    .await?;
+    tx.commit().await.map_err(storage)?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub async fn me(Extension(actor): Extension<Actor>) -> Json<Me> {
@@ -287,9 +325,10 @@ pub async fn list_users(State(pool): State<PgPool>) -> Result<Json<Vec<Value>>> 
             .map_err(storage)?,
     ))
 }
-/// Insert an account. Shared by the API, startup bootstrap and tests.
-pub async fn insert_user(
-    pool: &PgPool,
+/// Insert an account. Shared by the API, startup bootstrap and tests. Callers record
+/// the audit event, in the same transaction when they have one.
+pub async fn insert_user<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     username: &str,
     password: &str,
     role: &str,
@@ -312,7 +351,7 @@ pub async fn insert_user(
     .bind(username)
     .bind(hash)
     .bind(role)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(storage)
 }
@@ -322,11 +361,18 @@ pub async fn create_user(
     Json(input): Json<NewUser>,
 ) -> Result<(StatusCode, Json<Value>)> {
     let username = input.username.trim().to_ascii_lowercase();
-    let user = insert_user(&pool, &username, &input.password, &input.role).await?;
-    eprintln!(
-        "{:?} created {} account {username:?}",
-        actor.username, input.role
-    );
+    let mut tx = pool.begin().await.map_err(storage)?;
+    let user = insert_user(&mut *tx, &username, &input.password, &input.role).await?;
+    let detail = format!("Role {}", input.role);
+    admin_event(
+        &mut *tx,
+        &actor.username,
+        "user.created",
+        &username,
+        &detail,
+    )
+    .await?;
+    tx.commit().await.map_err(storage)?;
     Ok((StatusCode::CREATED, Json(user)))
 }
 pub async fn update_user(
@@ -369,14 +415,26 @@ pub async fn update_user(
             .await
             .map_err(storage)?;
     }
+    let subject = user["username"].as_str().unwrap_or_default();
+    if let Some(disabled) = change.disabled {
+        let (action, detail) = if disabled {
+            ("user.disabled", "Its sessions were ended.")
+        } else {
+            ("user.enabled", "")
+        };
+        admin_event(&mut *tx, &actor.username, action, subject, detail).await?;
+    }
+    if hash.is_some() {
+        admin_event(
+            &mut *tx,
+            &actor.username,
+            "user.password_reset",
+            subject,
+            "Its other sessions were ended.",
+        )
+        .await?;
+    }
     tx.commit().await.map_err(storage)?;
-    eprintln!(
-        "{:?} updated account {} (disabled: {:?}, password reset: {})",
-        actor.username,
-        user["username"],
-        change.disabled,
-        hash.is_some()
-    );
     Ok(Json(user))
 }
 /// Create the first administrator from `LAB_ADMIN_USERNAME` and `LAB_ADMIN_PASSWORD`
@@ -398,8 +456,21 @@ pub async fn bootstrap(pool: &PgPool) {
     }
     let username = std::env::var("LAB_ADMIN_USERNAME").unwrap_or_else(|_| "admin".into());
     let password = password.expect("Set LAB_ADMIN_PASSWORD to create the first administrator");
-    match insert_user(pool, &username, &password, "admin").await {
-        Ok(_) => println!("Created administrator account {username:?}."),
+    let created = async {
+        let mut tx = pool.begin().await.map_err(storage)?;
+        insert_user(&mut *tx, &username, &password, "admin").await?;
+        admin_event(
+            &mut *tx,
+            SYSTEM,
+            "user.created",
+            &username,
+            "First administrator, from LAB_ADMIN_PASSWORD",
+        )
+        .await?;
+        tx.commit().await.map_err(storage)
+    };
+    match created.await {
+        Ok(()) => println!("Created administrator account {username:?}."),
         Err((_, message)) => panic!("Could not create the first administrator: {message}"),
     }
 }
@@ -429,18 +500,6 @@ mod tests {
         assert!(!valid_password("short"));
         assert!(valid_password("twelve chars"));
         assert!(!valid_password(&"x".repeat(129)));
-    }
-    #[test]
-    fn limiter_blocks_after_repeated_failures() {
-        let limiter = Limiter::default();
-        for _ in 0..MAX_FAILURES {
-            assert!(!limiter.blocked("someone"));
-            limiter.failed("someone");
-        }
-        assert!(limiter.blocked("someone"));
-        assert!(!limiter.blocked("someone-else"));
-        limiter.succeeded("someone");
-        assert!(!limiter.blocked("someone"));
     }
     #[test]
     fn tokens_are_distinct_and_hashed() {

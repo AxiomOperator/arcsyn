@@ -1,21 +1,25 @@
-//! Overlay addressing, peerings (the minimal access grant) and the desired state
-//! that agents fetch with their device credential.
+//! Overlay addressing and the desired state that agents fetch with their device
+//! credential.
 //!
-//! Approval alone gives a device an address but no peers. An administrator must
-//! also peer two devices before either appears in the other's configuration.
+//! Approval alone gives a device an address but no peers. Access rules (see
+//! `access`) decide which approved devices peer and what each one accepts.
 use axum::{
-    Extension, Json,
-    extract::{Path, State},
+    Json,
+    extract::State,
     http::{HeaderMap, StatusCode, header},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::auth::{Actor, digest};
-use crate::devices::{Device, record};
+use crate::auth::digest;
+use crate::devices::Device;
 use crate::{Result, storage};
+
+/// Agents declare this capability when they enforce inbound rules. Agents that do not
+/// get an address but no peers, so an older agent can never be over-permissive.
+const FIREWALL_CAPABILITY: &str = "firewall";
 
 /// Prefix for device credentials, so they are never mistaken for user sessions.
 pub const DEVICE_TOKEN_PREFIX: &str = "asd_";
@@ -109,136 +113,15 @@ pub async fn allocate(
     Ok(())
 }
 
-#[derive(Serialize, FromRow)]
-pub struct PeerSummary {
-    id: Uuid,
-    name: String,
-    state: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NewPeering {
-    peer: Uuid,
-}
-
-async fn peers_of(pool: &PgPool, id: Uuid) -> Result<Vec<PeerSummary>> {
-    sqlx::query_as(
-        "SELECT d.id, d.name, d.state FROM peerings p
-        JOIN devices d ON d.id = CASE WHEN p.a=$1 THEN p.b ELSE p.a END
-        WHERE p.a=$1 OR p.b=$1 ORDER BY d.name",
-    )
-    .bind(id)
-    .fetch_all(pool)
-    .await
-    .map_err(storage)
-}
-/// Lock both devices in a stable order so concurrent peering changes cannot deadlock.
-async fn lock_pair(
-    tx: &mut Transaction<'_, Postgres>,
-    a: Uuid,
-    b: Uuid,
-) -> Result<(Device, Device)> {
-    if a == b {
-        return Err((StatusCode::BAD_REQUEST, "A device cannot peer with itself."));
-    }
-    let rows: Vec<Device> =
-        sqlx::query_as("SELECT * FROM devices WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
-            .bind(a)
-            .bind(b)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(storage)?;
-    let mut rows = rows.into_iter();
-    match (rows.next(), rows.next()) {
-        (Some(x), Some(y)) if x.id == a => Ok((x, y)),
-        (Some(x), Some(y)) => Ok((y, x)),
-        _ => Err((StatusCode::NOT_FOUND, "Device not found.")),
-    }
-}
-/// Record a peering change on both devices. Each gets a new revision, so open
-/// reviews of either device must refresh before deciding.
-async fn record_pair(
-    tx: &mut Transaction<'_, Postgres>,
-    pair: (&Device, &Device),
-    verb: &str,
-    actor: &str,
-) -> Result<()> {
-    for (device, other) in [(pair.0, pair.1), (pair.1, pair.0)] {
-        let bumped = sqlx::query_as::<_, Device>(
-            "UPDATE devices SET revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",
-        )
-        .bind(device.id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage)?;
-        let reason = format!("Peering with {} {verb}", other.name);
-        record(tx, &bumped, Some(&device.state), &reason, actor).await?;
-    }
-    Ok(())
-}
-pub async fn list_peers(
-    State(pool): State<PgPool>,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Vec<PeerSummary>>> {
-    Ok(Json(peers_of(&pool, id).await?))
-}
-pub async fn add_peer(
-    Extension(actor): Extension<Actor>,
-    State(pool): State<PgPool>,
-    Path(id): Path<Uuid>,
-    Json(input): Json<NewPeering>,
-) -> Result<(StatusCode, Json<Vec<PeerSummary>>)> {
-    let mut tx = pool.begin().await.map_err(storage)?;
-    let (device, peer) = lock_pair(&mut tx, id, input.peer).await?;
-    if device.state == "revoked" || peer.state == "revoked" {
-        return Err((StatusCode::CONFLICT, "Revoked devices cannot be peered."));
-    }
-    let inserted = sqlx::query(
-        "INSERT INTO peerings(a,b,created_by) VALUES (LEAST($1,$2), GREATEST($1,$2), $3)
-        ON CONFLICT DO NOTHING",
-    )
-    .bind(id)
-    .bind(input.peer)
-    .bind(&actor.username)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage)?
-    .rows_affected();
-    if inserted == 0 {
-        return Err((StatusCode::CONFLICT, "These devices are already peered."));
-    }
-    record_pair(&mut tx, (&device, &peer), "added", &actor.username).await?;
-    tx.commit().await.map_err(storage)?;
-    Ok((StatusCode::CREATED, Json(peers_of(&pool, id).await?)))
-}
-pub async fn remove_peer(
-    Extension(actor): Extension<Actor>,
-    State(pool): State<PgPool>,
-    Path((id, peer)): Path<(Uuid, Uuid)>,
-) -> Result<StatusCode> {
-    let mut tx = pool.begin().await.map_err(storage)?;
-    let (device, other) = lock_pair(&mut tx, id, peer).await?;
-    let removed = sqlx::query("DELETE FROM peerings WHERE a=LEAST($1,$2) AND b=GREATEST($1,$2)")
-        .bind(id)
-        .bind(peer)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?
-        .rows_affected();
-    if removed == 0 {
-        return Err((StatusCode::NOT_FOUND, "These devices are not peered."));
-    }
-    record_pair(&mut tx, (&device, &other), "removed", &actor.username).await?;
-    tx.commit().await.map_err(storage)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncRequest {
     /// Where peers can reach this device, as host:port. Omit if peers must wait for it to connect.
     #[serde(default)]
     endpoint: Option<String>,
+    /// What the agent can enforce, for example `["firewall"]`.
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 #[derive(Serialize)]
 struct Interface {
@@ -252,10 +135,23 @@ struct Peer {
     allowed_ips: Vec<String>,
     endpoint: Option<String>,
 }
+/// Traffic this device must accept on its overlay interface. Everything else
+/// arriving there, except replies, is dropped by its agent.
+#[derive(Serialize)]
+struct InboundRule {
+    sources: Vec<String>,
+    protocol: String,
+    ports: Vec<String>,
+}
+#[derive(Serialize)]
+struct Firewall {
+    inbound: Vec<InboundRule>,
+}
 #[derive(Serialize)]
 struct DesiredState {
     interface: Option<Interface>,
     peers: Vec<Peer>,
+    firewall: Firewall,
 }
 
 /// host:port, where host is a DNS name, an IPv4 address or a bracketed IPv6 address.
@@ -284,8 +180,9 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 /// Called by the agent with its device credential. Records that the device was seen
-/// and returns its desired state. Only approved devices get an interface, and their
-/// peers are only approved devices they are peered with.
+/// and returns its desired state. Only approved devices get an interface. Their peers
+/// are the approved devices an access rule connects them to, in either direction, and
+/// their inbound rules list who may open connections to them.
 pub async fn sync(
     State(pool): State<PgPool>,
     State(net): State<Network>,
@@ -321,37 +218,31 @@ pub async fn sync(
         StatusCode::UNAUTHORIZED,
         "Unknown device credential. Enroll this device again.",
     ))?;
+    let enforces = input.capabilities.iter().any(|c| c == FIREWALL_CAPABILITY);
     let desired = match (&device.state[..], &device.address) {
         ("approved", Some(address)) => {
-            let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-                "SELECT d.name, d.public_key, d.address, d.endpoint FROM peerings p
-                JOIN devices d ON d.id = CASE WHEN p.a=$1 THEN p.b ELSE p.a END
-                WHERE (p.a=$1 OR p.b=$1) AND d.state='approved'
-                  AND d.address IS NOT NULL AND d.public_key IS NOT NULL
-                ORDER BY d.public_key",
-            )
-            .bind(device.id)
-            .fetch_all(&pool)
-            .await
-            .map_err(storage)?;
+            let (peers, inbound) = if enforces {
+                (
+                    peers(&pool, device.id).await?,
+                    inbound(&pool, device.id).await?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             DesiredState {
                 interface: Some(Interface {
                     address: format!("{address}/{}", net.prefix_len),
                 }),
-                peers: rows
-                    .into_iter()
-                    .map(|(name, public_key, address, endpoint)| Peer {
-                        name,
-                        public_key,
-                        allowed_ips: vec![format!("{address}/32")],
-                        endpoint,
-                    })
-                    .collect(),
+                peers,
+                firewall: Firewall { inbound },
             }
         }
         _ => DesiredState {
             interface: None,
             peers: Vec::new(),
+            firewall: Firewall {
+                inbound: Vec::new(),
+            },
         },
     };
     let bytes = serde_json::to_vec(&desired).expect("serialize desired state");
@@ -361,7 +252,71 @@ pub async fn sync(
     body["version"] = json!(version);
     body["refresh_seconds"] = json!(net.refresh_seconds);
     body["expires_in_seconds"] = json!(net.ttl_seconds);
+    if !enforces {
+        body["notice"] = json!(
+            "This agent does not enforce access rules, so it gets no peers. Upgrade arcsyn-agent."
+        );
+    }
     Ok(Json(body))
+}
+
+/// Groups the device belongs to, as a SQL fragment for `$1`.
+const MY_GROUPS: &str = "SELECT group_id FROM group_members WHERE device_id=$1";
+/// Devices that can be peers: approved, addressed and keyed.
+const USABLE: &str = "d.state='approved' AND d.address IS NOT NULL AND d.public_key IS NOT NULL";
+
+/// Approved devices connected to this one by a rule in either direction.
+async fn peers(pool: &PgPool, id: Uuid) -> Result<Vec<Peer>> {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT d.name, d.public_key, d.address, d.endpoint FROM devices d
+        WHERE d.id <> $1 AND {USABLE} AND d.id IN (
+            SELECT m.device_id FROM access_rules r JOIN group_members m ON m.group_id=r.source_group
+            WHERE r.destination_group IN ({MY_GROUPS})
+            UNION
+            SELECT m.device_id FROM access_rules r JOIN group_members m ON m.group_id=r.destination_group
+            WHERE r.source_group IN ({MY_GROUPS}))
+        ORDER BY d.public_key"
+    ))
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(storage)?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, public_key, address, endpoint)| Peer {
+            name,
+            public_key,
+            allowed_ips: vec![format!("{address}/32")],
+            endpoint,
+        })
+        .collect())
+}
+/// Rules whose destination group includes this device, with their usable sources.
+async fn inbound(pool: &PgPool, id: Uuid) -> Result<Vec<InboundRule>> {
+    let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT r.protocol, r.ports, array_agg(DISTINCT d.address ORDER BY d.address)
+        FROM access_rules r JOIN group_members m ON m.group_id=r.source_group
+        JOIN devices d ON d.id=m.device_id
+        WHERE r.destination_group IN ({MY_GROUPS}) AND d.id <> $1 AND {USABLE}
+        GROUP BY r.id, r.protocol, r.ports
+        ORDER BY 1, 2, 3"
+    ))
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(storage)?;
+    Ok(rows
+        .into_iter()
+        .map(|(protocol, ports, sources)| InboundRule {
+            sources,
+            protocol,
+            ports: ports
+                .split(',')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        })
+        .collect())
 }
 fn digest_bytes(bytes: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};

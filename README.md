@@ -4,7 +4,7 @@ Component versions and the change log are in [comparison.md](comparison.md#versi
 
 An independent start on a self-hosted WireGuard control plane. No NetBird code, APIs, client compatibility, production configuration or credentials are included.
 
-**This is a lab control plane.** It enrolls devices, records review decisions, and gives approved, explicitly peered Linux devices a WireGuard tunnel to each other. Use synthetic data and disposable machines on a trusted network. Devices enroll with the `arcsyn-agent` client, which generates the WireGuard key pair locally and sends only the public key. There is no port-level policy, NAT traversal, relay or routing to other networks yet.
+**This is a lab control plane.** It enrolls devices, records review decisions, and gives approved Linux devices a WireGuard tunnel to the devices that access rules connect them to, with each device's agent admitting only the protocols and ports its rules allow. Use synthetic data and disposable machines on a trusted network. Devices enroll with the `arcsyn-agent` client, which generates the WireGuard key pair locally and sends only the public key. There is no NAT traversal, relay or routing to other networks yet.
 
 ## Run in a disposable local lab
 
@@ -33,7 +33,11 @@ Use `docker compose --profile services up -d` to additionally start isolated NAT
 
 ## Tunnel lab
 
-Approval gives a device an overlay address (from `ARCSYN_OVERLAY_PREFIX`, default `100.96.0.0/16`) but no access. Two devices reach each other only after an administrator peers them: open **Review** on either device and use **Peers**. Both must be approved. Port-level rules are not implemented yet: peers can reach every port the other device listens on over the overlay.
+Approval gives a device an overlay address (from `ARCSYN_OVERLAY_PREFIX`, default `100.96.0.0/16`) but no access. Access comes from rules between groups, on the **Access** page:
+
+- Create groups there, and add devices to them from each device's **Review** dialog.
+- A rule such as *clients → web, TCP 22, 443* lets approved members of `clients` open connections to approved members of `web` on those ports. Replies flow back; `web` cannot open connections to `clients` without a rule of its own.
+- Devices a rule connects become WireGuard peers. The receiving device's agent loads an nftables ruleset on its tunnel interface that drops everything no rule allows. Its other interfaces are untouched.
 
 The `tunnel` profile runs two agent containers, `node-a` and `node-b`, each with only the `NET_ADMIN` capability in its own network namespace. They do not change the host's network.
 
@@ -43,11 +47,11 @@ docker compose --profile tunnel build
 docker compose --profile tunnel run --rm node-a enroll --key <key for node-a>
 docker compose --profile tunnel run --rm node-b enroll --key <key for node-b>
 docker compose --profile tunnel up -d node-a node-b
-# Approve both, peer them, then:
+# Approve both, put them in groups, add a rule allowing ICMP from node-a's group to node-b's, then:
 docker compose --profile tunnel exec node-a ping -c 3 <node-b address>
 ```
 
-`python3 tests/tunnel.py` automates this and checks each rule: pending gets nothing, approved without peering cannot connect, peering connects, quarantine cuts both sides, revocation survives restarts, and configurations expire when the registry is unreachable. Start the registry with `ARCSYN_REFRESH_SECONDS=3 ARCSYN_CONFIG_TTL_SECONDS=12` for a fast run.
+`python3 tests/tunnel.py` automates this and checks each rule: pending gets nothing, approved devices in no rule cannot connect, a TCP rule opens only its port and only in one direction, ICMP needs its own rule, quarantine cuts both sides, revocation survives restarts, and configurations expire when the registry is unreachable. Start the registry with `ARCSYN_REFRESH_SECONDS=3 ARCSYN_CONFIG_TTL_SECONDS=12` for a fast run.
 
 Agents fetch their configuration every `ARCSYN_REFRESH_SECONDS` (default 30), so access changes reach both sides within about one interval. An agent that cannot reach the registry keeps its last configuration for `ARCSYN_CONFIG_TTL_SECONDS` (default 300) and then removes the interface. Lower values cut access faster when the registry is down; higher values ride out longer registry outages.
 
@@ -84,7 +88,7 @@ sudo arcsyn-agent down
 - `login` signs in with a username and password (prompted, or `ARCSYN_PASSWORD`), enrolls the device under that account and signs out. The device name defaults to the hostname.
 - Keys are stored in `%LOCALAPPDATA%\arcsyn` on Windows and `~/.config/arcsyn` elsewhere (override with `--state-dir` or `ARCSYN_AGENT_DIR`). The private key file is readable only by the current user. `--force` replaces an existing enrollment with a new key pair.
 - Enrollment also issues a device credential (`device.token`). `up` uses it to fetch the device's configuration; it is separate from any user account and stops working when the device is revoked. Devices enrolled before 0.2 have none: enroll them again with `--force`.
-- `up` is Linux only. It needs `CAP_NET_ADMIN` (usually root), iproute2 and wireguard-tools, and manages one interface (`arcsyn0` by default) with `ip` and `wg`. It always starts from a clean interface, applies only what the registry returns, removes the interface when the device is not approved or the configuration expires, and exits when the device is revoked. `--endpoint` publishes where peers can reach this device; omit it behind NAT and the device connects out to peers that publish one. Open the UDP listen port (51820 by default) in the host firewall.
+- `up` is Linux only. It needs `CAP_NET_ADMIN` (usually root), iproute2, wireguard-tools and nftables, and manages one interface (`arcsyn0` by default) with `ip` and `wg`, plus an nftables table (`inet arcsyn_arcsyn0`) that filters what arrives on it. It always starts from a clean interface, applies only what the registry returns, removes the interface when the device is not approved or the configuration expires, and exits when the device is revoked. `--endpoint` publishes where peers can reach this device; omit it behind NAT and the device connects out to peers that publish one. Open the UDP listen port (51820 by default) in the host firewall.
 - Building on Windows needs the Visual Studio C++ build tools. Without them, use the agent container described above.
 - The agent warns when the server URL is plain HTTP and not loopback: passwords and keys would cross the network unencrypted.
 

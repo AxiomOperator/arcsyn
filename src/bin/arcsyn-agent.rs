@@ -3,6 +3,8 @@
 //! The `WireGuard` key pair is generated here and the private key never leaves this
 //! machine. Only the public key is sent. `up` applies the registry's configuration
 //! to a kernel interface on Linux and removes it when access ends or expires.
+#[path = "../agent/firewall.rs"]
+mod firewall;
 #[path = "../agent/tunnel.rs"]
 mod tunnel;
 
@@ -22,7 +24,7 @@ use serde_json::{Value, json};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 /// Versioned independently of the registry; see comparison.md.
-const AGENT_VERSION: &str = "0.3.0";
+const AGENT_VERSION: &str = "0.4.0";
 
 #[derive(Parser)]
 #[command(
@@ -69,7 +71,7 @@ enum Command {
     /// Show this device's enrollment record.
     Status,
     /// Fetch this device's configuration and keep the tunnel interface in step with it.
-    /// Linux only; needs `CAP_NET_ADMIN`, iproute2 and wireguard-tools.
+    /// Linux only; needs `CAP_NET_ADMIN`, iproute2, wireguard-tools and nftables.
     Up {
         /// Interface name.
         #[arg(long, default_value = "arcsyn0")]
@@ -371,7 +373,8 @@ async fn fetch(
     let response = client
         .post(format!("{server}/api/agent/sync"))
         .bearer_auth(token)
-        .json(&json!({ "endpoint": endpoint }))
+        // Declaring the firewall capability: a registry gives peers only to agents that enforce rules.
+        .json(&json!({ "endpoint": endpoint, "capabilities": ["firewall"] }))
         .send()
         .await
         .map_err(|e| SyncError::Unavailable(format!("Could not reach {server}: {e}")))?;
@@ -478,14 +481,20 @@ impl Tunnel<'_> {
             return Ok(());
         }
         let peers = resolve(&state.peers).await;
-        tunnel::apply(
+        if let Err(error) = tunnel::apply(
             self.dir,
             self.interface,
             self.listen_port,
             &self.private_key,
             &config.address,
             &peers,
-        )?;
+            &state.firewall.inbound,
+        ) {
+            // Fail closed: never leave a half-applied interface behind.
+            let _ = tunnel::remove(self.interface);
+            self.applied = None;
+            return Err(error);
+        }
         let names: Vec<&str> = state.peers.iter().map(|p| p.name.as_str()).collect();
         let listed = if names.is_empty() {
             String::new()
@@ -493,11 +502,12 @@ impl Tunnel<'_> {
             format!(": {}", names.join(", "))
         };
         println!(
-            "Applied configuration {} to {}: {} with {} peer(s){listed}",
+            "Applied configuration {} to {}: {} with {} peer(s){listed}; {} inbound rule(s)",
             state.version,
             self.interface,
             config.address,
-            names.len()
+            names.len(),
+            state.firewall.inbound.len()
         );
         self.applied = Some(state.version.clone());
         self.announced.clear();

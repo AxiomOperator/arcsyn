@@ -46,6 +46,9 @@ import {
   Copy,
   Check,
   ScrollText,
+  Network,
+  Trash2,
+  ClipboardList,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemeProvider, useTheme } from "@/components/theme-provider";
@@ -79,7 +82,26 @@ type Device = {
   endpoint: string | null;
   last_seen: string | null;
 };
-type PeerSummary = { id: string; name: string; state: Status };
+type Member = { id: string; name: string; state: Status };
+type Group = {
+  id: string;
+  name: string;
+  description: string;
+  created_by: string;
+  created_at: string;
+  members: Member[];
+};
+type Rule = {
+  id: string;
+  protocol: "tcp" | "udp" | "icmp" | "all";
+  /** Canonical list such as "22,443,8000-8100"; empty means every port. */
+  ports: string;
+  description: string;
+  created_by: string;
+  created_at: string;
+  source: { id: string; name: string };
+  destination: { id: string; name: string };
+};
 /** A device returned together with a newly issued enrollment key. */
 type Issued = Device & { enrollment_key?: string; expires_at?: string };
 type Account = {
@@ -89,14 +111,40 @@ type Account = {
   disabled: boolean;
   created_at: string;
 };
-type Entry = {
-  id: string;
-  name: string;
-  state: Status;
-  prior_state: Status | null;
-  actor: string;
-  occurred_at: string;
-  reason: string;
+/** One audit-log entry: a device decision or change, or an administrative event. */
+type Entry =
+  | {
+      kind: "device";
+      id: string;
+      name: string;
+      state: Status;
+      prior_state: Status | null;
+      actor: string;
+      occurred_at: string;
+      reason: string;
+    }
+  | {
+      kind: "admin";
+      id: string;
+      action: string;
+      subject: string;
+      detail: string;
+      actor: string;
+      occurred_at: string;
+    };
+const actionLabels: Record<string, string> = {
+  "user.created": "Account created",
+  "user.disabled": "Account disabled",
+  "user.enabled": "Account enabled",
+  "user.password_reset": "Password reset",
+  "sign_in.succeeded": "Signed in",
+  "sign_in.failed": "Sign-in failed",
+  "sign_in.locked": "Sign-in blocked",
+  "session.signed_out": "Signed out",
+  "group.created": "Group created",
+  "group.deleted": "Group deleted",
+  "rule.created": "Rule added",
+  "rule.deleted": "Rule deleted",
 };
 // Brand registry state colors. Enrolling has no brand state, so it uses the neutral pair.
 const colors = {
@@ -123,6 +171,8 @@ const transitions: Record<Status, Status[]> = {
 };
 const noDevices: Device[] = [];
 const noAccounts: Account[] = [];
+const noGroups: Group[] = [];
+const noRules: Rule[] = [];
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchInterval: 15000 } },
 });
@@ -176,7 +226,7 @@ function Logo({ surface = "page" }: { surface?: "page" | "navy" }) {
   return (
     <img
       src={reverse ? logoReverse : logoPrimary}
-      alt="Arcsyn"
+      alt="ArcSyn"
       // 28 px tall keeps the full logo above its 124 px minimum width.
       className="h-7 w-auto"
       width={133}
@@ -295,6 +345,9 @@ function Shell() {
             </Link>
             {admin && (
               <>
+                <Link to="/access">
+                  <Network size={16} /> Access
+                </Link>
                 <Link to="/audit">
                   <History size={16} /> Audit log
                 </Link>
@@ -527,64 +580,60 @@ function AddDevice({ close }: { close: () => void }) {
     </Dialog>
   );
 }
-/** Peerings are the access grant: an approved device reaches only its approved peers. */
-function Peers({
+/** Group membership decides which access rules apply to a device. */
+function Groups({
   device,
   onChanged,
 }: {
   device: Device;
   onChanged: () => Promise<void>;
 }) {
-  const peers = useQuery({
-    queryKey: ["peers", device.id],
-    queryFn: () => api<PeerSummary[]>("devices/" + device.id + "/peers"),
-  });
-  // Always fetch when the dialog opens, so devices enrolled since the list loaded can be chosen.
-  const { data: devices = noDevices } = useQuery({
-    queryKey: ["devices"],
-    queryFn: () => api<Device[]>("devices"),
+  const groups = useQuery({
+    queryKey: ["groups"],
+    queryFn: () => api<Group[]>("groups"),
     refetchOnMount: "always",
   });
   const [choice, setChoice] = useState("");
   const add = useMutation({
-    mutationFn: (peer: string) =>
-      api("devices/" + device.id + "/peers", { peer }),
+    mutationFn: (group: string) =>
+      api("groups/" + group + "/members", { device: device.id }),
     onSuccess: async () => {
       setChoice("");
       await onChanged();
     },
   });
   const remove = useMutation({
-    mutationFn: (peer: string) =>
-      api("devices/" + device.id + "/peers/" + peer, undefined, "DELETE"),
+    mutationFn: (group: string) =>
+      api("groups/" + group + "/members/" + device.id, undefined, "DELETE"),
     onSuccess: onChanged,
   });
-  const linked = new Set((peers.data ?? []).map((p) => p.id));
-  const candidates = devices.filter(
-    (d) => d.id !== device.id && d.state !== "revoked" && !linked.has(d.id),
-  );
-  const error = add.error ?? remove.error ?? peers.error;
+  const all = groups.data ?? noGroups;
+  const mine = all.filter((g) => g.members.some((m) => m.id === device.id));
+  const others = all.filter((g) => !mine.includes(g));
+  const error = add.error ?? remove.error ?? groups.error;
   return (
     <fieldset className="space-y-3 rounded-lg border border-border p-3">
-      <legend className="px-1 text-sm font-bold">Peers</legend>
+      <legend className="px-1 text-sm font-bold">Groups</legend>
       <p className="text-xs text-muted-foreground">
-        Approval alone grants no access. While both are approved, this device
-        and its peers receive each other's tunnel configuration.
+        Approval alone grants no access. Rules on the{" "}
+        <Link to="/access" className="font-bold">
+          Access
+        </Link>{" "}
+        page connect groups; this device's agent accepts only what they allow.
       </p>
-      {peers.data?.length ? (
+      {mine.length ? (
         <ul className="space-y-2">
-          {peers.data.map((p) => (
-            <li key={p.id} className="flex items-center gap-3 text-sm">
-              <span className="font-bold break-all">{p.name}</span>
-              <Badge status={p.state} />
+          {mine.map((g) => (
+            <li key={g.id} className="flex items-center gap-3 text-sm">
+              <span className="font-bold break-all">{g.name}</span>
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
                 className="ml-auto"
-                aria-label={"Remove peer " + p.name}
+                aria-label={"Remove from group " + g.name}
                 disabled={remove.isPending}
-                onClick={() => remove.mutate(p.id)}
+                onClick={() => remove.mutate(g.id)}
               >
                 Remove
               </Button>
@@ -593,21 +642,21 @@ function Peers({
         </ul>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {peers.isPending ? "Loading…" : "No peers yet."}
+          {groups.isPending ? "Loading…" : "Not in any group yet."}
         </p>
       )}
-      {candidates.length > 0 && (
+      {others.length > 0 && (
         <div className="flex gap-2">
           <select
-            aria-label="Device to peer with"
+            aria-label="Group to join"
             className="flex-1"
             value={choice}
             onChange={(e) => setChoice(e.target.value)}
           >
-            <option value="">Choose a device…</option>
-            {candidates.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name} ({d.state})
+            <option value="">Choose a group…</option>
+            {others.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
               </option>
             ))}
           </select>
@@ -619,7 +668,7 @@ function Peers({
             disabled={!choice || add.isPending}
             onClick={() => add.mutate(choice)}
           >
-            Add peer
+            Add to group
           </Button>
         </div>
       )}
@@ -670,7 +719,7 @@ function Review({
     },
     onError: refreshAfterConflict,
   });
-  // Peering changes give both devices a new revision; pick it up so decisions still apply.
+  // Group changes give the device a new revision; pick it up so decisions still apply.
   const reload = async () => {
     await queryClient.invalidateQueries();
     const fresh = queryClient
@@ -730,7 +779,7 @@ function Review({
           )}
         </div>
         {device.state !== "revoked" && (
-          <Peers device={device} onChanged={reload} />
+          <Groups device={device} onChanged={reload} />
         )}
         {device.state === "enrolling" && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
@@ -909,8 +958,8 @@ function Devices() {
         <div>
           <h1>Devices</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Issue enrollment keys, review devices and peer approved ones to give
-            them a tunnel.
+            Issue enrollment keys, review devices and add approved ones to
+            groups that access rules connect.
           </p>
         </div>
         <Button onClick={() => setAdding(true)}>
@@ -1081,7 +1130,8 @@ function Audit() {
     <>
       <h1>Audit log</h1>
       <p className="mt-1 text-muted-foreground text-sm">
-        Latest 200 registry changes in local time.
+        Latest 200 changes to devices, accounts, sign-ins, groups and rules, in
+        local time.
       </p>
       <Panel>
         {error && (
@@ -1091,7 +1141,7 @@ function Audit() {
         )}
         {!data.length && !error && (
           <p className="p-6">
-            {isPending ? "Loading…" : "No decisions recorded yet."}
+            {isPending ? "Loading…" : "Nothing recorded yet."}
           </p>
         )}
         {data.map((e) => (
@@ -1099,17 +1149,318 @@ function Audit() {
             key={e.id}
             className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-4 items-start"
           >
-            <Badge status={e.state} />
-            <div className="min-w-0 flex-1">
-              <strong className="break-all">{e.name}</strong>
-              <p className="text-sm mt-1 break-words">{e.reason}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {e.actor} · {e.prior_state ?? "new"} → {e.state}
-              </p>
-            </div>
+            {e.kind === "admin" ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold bg-muted text-muted-foreground">
+                  <ClipboardList size={14} />
+                  {actionLabels[e.action] ?? e.action}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <strong className="break-all">{e.subject}</strong>
+                  {e.detail && (
+                    <p className="text-sm mt-1 break-words">{e.detail}</p>
+                  )}
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {e.actor} · <code>{e.action}</code>
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <Badge status={e.state} />
+                <div className="min-w-0 flex-1">
+                  <strong className="break-all">{e.name}</strong>
+                  <p className="text-sm mt-1 break-words">{e.reason}</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {e.actor} · {e.prior_state ?? "new"} → {e.state}
+                  </p>
+                </div>
+              </>
+            )}
             <time className="text-muted-foreground text-xs">
               {new Date(e.occurred_at).toLocaleString()}
             </time>
+          </article>
+        ))}
+      </Panel>
+    </>
+  );
+}
+/** How a rule's traffic reads, for example "TCP 22, 443". Keep in step with `describe` in src/access.rs. */
+function traffic(rule: Pick<Rule, "protocol" | "ports">) {
+  if (rule.protocol === "all") return "All traffic";
+  if (rule.protocol === "icmp") return "ICMP (ping)";
+  const name = rule.protocol.toUpperCase();
+  return rule.ports
+    ? name + " " + rule.ports.replaceAll(",", ", ")
+    : name + ", every port";
+}
+function NewGroup() {
+  const create = useMutation({
+    mutationFn: (data: object) => api<Group>("groups", data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["groups"] }),
+  });
+  return (
+    <form
+      className="p-5 border-b border-border flex flex-wrap gap-3 items-end"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        create.mutate(fieldsOf(form), { onSuccess: () => form.reset() });
+      }}
+    >
+      <label className="w-48">
+        Group name
+        <input required maxLength={63} name="name" placeholder="web" />
+      </label>
+      <label className="flex-1 min-w-48">
+        Description
+        <input maxLength={240} name="description" placeholder="Optional" />
+      </label>
+      <Button disabled={create.isPending}>
+        <Plus /> Create group
+      </Button>
+      {create.error && (
+        <div className="w-full">
+          <Alert>{create.error.message}</Alert>
+        </div>
+      )}
+    </form>
+  );
+}
+function NewRule({ groups }: { groups: Group[] }) {
+  const [protocol, setProtocol] = useState("tcp");
+  const create = useMutation({
+    mutationFn: (data: object) => api<Rule>("rules", data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rules"] }),
+  });
+  const ports = protocol === "tcp" || protocol === "udp";
+  if (!groups.length)
+    return (
+      <p className="p-5 border-b border-border text-sm text-muted-foreground">
+        Create a group first. Rules connect one group to another.
+      </p>
+    );
+  return (
+    <form
+      className="p-5 border-b border-border flex flex-wrap gap-3 items-end"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        create.mutate(fieldsOf(form), {
+          onSuccess: () => {
+            form.reset();
+            setProtocol("tcp");
+          },
+        });
+      }}
+    >
+      <label>
+        From group
+        <select required name="source_group" className="block mt-2 w-40">
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        To group
+        <select required name="destination_group" className="block mt-2 w-40">
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Protocol
+        <select
+          name="protocol"
+          className="block mt-2 w-32"
+          value={protocol}
+          onChange={(e) => setProtocol(e.target.value)}
+        >
+          <option value="tcp">TCP</option>
+          <option value="udp">UDP</option>
+          <option value="icmp">ICMP</option>
+          <option value="all">All</option>
+        </select>
+      </label>
+      {ports && (
+        <label className="w-44">
+          Ports
+          <input name="ports" placeholder="22, 443 or blank for all" />
+        </label>
+      )}
+      <label className="flex-1 min-w-40">
+        Description
+        <input maxLength={240} name="description" placeholder="Optional" />
+      </label>
+      <Button disabled={create.isPending}>
+        <Plus /> Add rule
+      </Button>
+      {create.error && (
+        <div className="w-full">
+          <Alert>{create.error.message}</Alert>
+        </div>
+      )}
+    </form>
+  );
+}
+function Access() {
+  const groups = useQuery({
+    queryKey: ["groups"],
+    queryFn: () => api<Group[]>("groups"),
+  });
+  const rules = useQuery({
+    queryKey: ["rules"],
+    queryFn: () => api<Rule[]>("rules"),
+  });
+  const deleteGroup = useMutation({
+    mutationFn: (id: string) => api("groups/" + id, undefined, "DELETE"),
+    onSettled: () => queryClient.invalidateQueries(),
+  });
+  const deleteRule = useMutation({
+    mutationFn: (id: string) => api("rules/" + id, undefined, "DELETE"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["rules"] }),
+  });
+  const allGroups = groups.data ?? noGroups;
+  const allRules = rules.data ?? noRules;
+  return (
+    <>
+      <h1>Access</h1>
+      <p className="mt-1 text-sm text-muted-foreground max-w-3xl">
+        A rule lets every approved device in one group open connections to every
+        approved device in another, on the protocol and ports it names. Replies
+        flow back automatically. Anything no rule allows is dropped by the
+        receiving device's agent. Add devices to groups from their review
+        dialog.
+      </p>
+
+      <h2 className="mt-8 text-lg font-bold">Rules</h2>
+      <Panel>
+        <NewRule groups={allGroups} />
+        {(rules.error || deleteRule.error) && (
+          <p role="alert" className="p-4 text-sm text-destructive">
+            {(rules.error ?? deleteRule.error)?.message}
+          </p>
+        )}
+        {allRules.length ? (
+          <div className="relative overflow-auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th>To</th>
+                  <th>Traffic</th>
+                  <th>Description</th>
+                  <th>Added by</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {allRules.map((r) => (
+                  <tr key={r.id}>
+                    <td className="font-bold">{r.source.name}</td>
+                    <td className="font-bold">
+                      <ArrowRight
+                        size={14}
+                        className="inline mr-2 text-muted-foreground"
+                        aria-hidden
+                      />
+                      {r.destination.name}
+                    </td>
+                    <td className="font-mono text-xs whitespace-nowrap">
+                      {traffic(r)}
+                    </td>
+                    <td className="text-muted-foreground">{r.description}</td>
+                    <td className="text-muted-foreground">{r.created_by}</td>
+                    <td>
+                      <div className="flex justify-end">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Delete rule ${r.source.name} to ${r.destination.name} ${traffic(r)}`}
+                          disabled={deleteRule.isPending}
+                          onClick={() => deleteRule.mutate(r.id)}
+                        >
+                          <Trash2 /> Delete
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="p-6 text-sm text-muted-foreground">
+            {rules.isPending
+              ? "Loading…"
+              : "No rules yet, so approved devices have no peers."}
+          </p>
+        )}
+      </Panel>
+
+      <h2 className="mt-8 text-lg font-bold">Groups</h2>
+      <Panel>
+        <NewGroup />
+        {(groups.error || deleteGroup.error) && (
+          <p role="alert" className="p-4 text-sm text-destructive">
+            {(groups.error ?? deleteGroup.error)?.message}
+          </p>
+        )}
+        {!allGroups.length && (
+          <p className="p-6 text-sm text-muted-foreground">
+            {groups.isPending ? "Loading…" : "No groups yet."}
+          </p>
+        )}
+        {allGroups.map((g) => (
+          <article
+            key={g.id}
+            aria-label={"Group " + g.name}
+            className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-4 items-start"
+          >
+            <div className="min-w-0 flex-1">
+              <strong className="break-all">{g.name}</strong>
+              {g.description && (
+                <p className="text-sm mt-1 text-muted-foreground break-words">
+                  {g.description}
+                </p>
+              )}
+              <ul className="mt-3 flex flex-wrap gap-2">
+                {g.members.map((m) => (
+                  <li key={m.id}>
+                    <span
+                      className={
+                        "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold " +
+                        colors[m.state]
+                      }
+                      title={m.state}
+                    >
+                      {m.name}
+                    </span>
+                  </li>
+                ))}
+                {!g.members.length && (
+                  <li className="text-xs text-muted-foreground">No devices</li>
+                )}
+              </ul>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={"Delete group " + g.name}
+              disabled={deleteGroup.isPending}
+              onClick={() => deleteGroup.mutate(g.id)}
+            >
+              <Trash2 /> Delete
+            </Button>
           </article>
         ))}
       </Panel>
@@ -1502,6 +1853,15 @@ const root = createRootRoute({ component: Shell });
 const router = createRouter({
   routeTree: root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: Home }),
+    createRoute({
+      getParentRoute: () => root,
+      path: "/access",
+      component: () => (
+        <AdminOnly>
+          <Access />
+        </AdminOnly>
+      ),
+    }),
     createRoute({
       getParentRoute: () => root,
       path: "/audit",

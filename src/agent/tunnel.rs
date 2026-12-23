@@ -16,6 +16,8 @@ pub struct DesiredState {
     pub expires_in_seconds: u64,
     pub interface: Option<Interface>,
     pub peers: Vec<Peer>,
+    #[serde(default)]
+    pub firewall: crate::firewall::Firewall,
 }
 #[derive(Deserialize, Debug, Clone)]
 pub struct DeviceInfo {
@@ -89,7 +91,7 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| {
-            format!("Could not run {program}: {e}. Install iproute2 and wireguard-tools.")
+            format!("Could not run {program}: {e}. Install iproute2, wireguard-tools and nftables.")
         })?;
     if output.status.success() {
         Ok(())
@@ -112,6 +114,7 @@ pub fn exists(name: &str) -> bool {
 }
 
 /// Create or update the interface so it matches the desired state exactly.
+/// The access rules go in first, so peers never reach an unfiltered interface.
 pub fn apply(
     dir: &Path,
     name: &str,
@@ -119,9 +122,11 @@ pub fn apply(
     private_key: &str,
     address: &str,
     peers: &[Peer],
+    inbound: &[crate::firewall::InboundRule],
 ) -> Result<(), String> {
     let config = wg_config(private_key, listen_port, peers)?;
     let address = plain(address)?;
+    crate::firewall::apply(dir, name, inbound)?;
     if !exists(name) {
         run("ip", &["link", "add", "dev", name, "type", "wireguard"])?;
     }
@@ -137,14 +142,15 @@ pub fn apply(
     run("ip", &["link", "set", "up", "dev", name])
 }
 
-/// Delete the interface. Returns whether there was one.
+/// Delete the interface, then its access rules. Returns whether there was either.
 pub fn remove(name: &str) -> Result<bool, String> {
-    if exists(name) {
+    let link = if exists(name) {
         run("ip", &["link", "del", "dev", name])?;
-        Ok(true)
+        true
     } else {
-        Ok(false)
-    }
+        false
+    };
+    Ok(crate::firewall::remove(name)? || link)
 }
 
 #[cfg(test)]

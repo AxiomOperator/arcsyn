@@ -9,6 +9,16 @@ Every change to this repository must update [comparison.md](comparison.md) in th
 3. **Feature chart.** When a capability is added, removed or changes limits, update its rows in the comparison tables, the Summary and **Biggest gaps**.
 4. Changes outside every component (tests, CI, docs only) get a note under **Project**, without a version bump.
 
+## Record everything worth tracing in the audit log
+
+Every change an operator could later need to trace must appear in the audit log, written in the same transaction as the change, with who made it. This covers device decisions and lifecycle, access changes (groups, rules and memberships), account changes, sign-ins, lockouts and sign-outs, and any new capability that changes who can reach what or who can do what.
+
+- Device history goes in `audit_events` through `devices::record`, giving the device a new revision.
+- Everything else goes in `admin_events` through `events::admin_event`, with a `noun.verb` action, the subject's name and a short detail.
+- Add a label for each new action to `actionLabels` in `ui/src/main.tsx`, and a test that the event is recorded.
+- Never record secrets: passwords, tokens and enrollment keys stay out of the log. Do not record attacker-chosen text that matches nothing, such as unknown usernames.
+- Reads and the agent's routine `/api/agent/sync` check-ins are not audited; the device's last-seen time covers them.
+
 ## Components
 
 Each component is versioned independently. Its version must match its manifest:

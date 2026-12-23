@@ -80,23 +80,49 @@ with sync_playwright() as p:
     tab.get_by_text("Lab review", exact=True).first.wait_for()
     tab.get_by_text("Enrolled with an enrollment key").first.wait_for()
 
-    # Approved devices get an overlay address; peering from the review dialog grants access.
+    # Approved devices get an overlay address. Access comes from groups and rules.
     tab.get_by_role("link", name="Devices").click()
     row_of(name).get_by_text("100.96.").wait_for()
-    peer_name = "peer-" + secrets.token_hex(3)
-    other = post("devices", {"name": peer_name, "public_key": new_key()}, second_admin)
-    post(f"devices/{other['id']}/decisions", {"revision": 1, "state": "approved", "reason": "Peer test"}, second_admin)
-    tab.get_by_role("link", name="Audit log").click()
+    suffix = secrets.token_hex(3)
+    clients, web = "clients-" + suffix, "web-" + suffix
+    tab.get_by_role("link", name="Access").click()
+    for group in (clients, web):
+        tab.get_by_label("Group name").fill(group)
+        tab.get_by_role("button", name="Create group").click()
+        tab.get_by_role("article", name="Group " + group).wait_for()
+    # Joining a group from the review dialog bumps the revision; a decision still applies.
     tab.get_by_role("link", name="Devices").click()
     row_of(name).get_by_text("Review").click()
-    tab.get_by_text("No peers yet.").wait_for()
-    tab.get_by_label("Device to peer with").select_option(label=f"{peer_name} (approved)")
-    tab.get_by_role("button", name="Add peer").click()
-    tab.get_by_role("button", name=f"Remove peer {peer_name}").wait_for()
-    # Peering bumps the revision; the dialog picks it up, so a decision still applies.
-    tab.get_by_label("Reason").fill("Decided after peering")
+    tab.get_by_text("Not in any group yet.").wait_for()
+    tab.get_by_label("Group to join").select_option(label=web)
+    tab.get_by_role("button", name="Add to group").click()
+    tab.get_by_role("button", name="Remove from group " + web).wait_for()
+    tab.get_by_label("Reason").fill("Decided after joining a group")
     tab.get_by_text("Save decision").click()
     row_of(name).get_by_text("quarantined").wait_for()
+    # A port rule between the groups; ports are shown in canonical order.
+    tab.get_by_role("link", name="Access").click()
+    tab.get_by_role("article", name="Group " + web).get_by_text(name, exact=True).wait_for()
+    tab.get_by_label("From group").select_option(label=clients)
+    tab.get_by_label("To group").select_option(label=web)
+    tab.get_by_label("Ports").fill("443, 22")
+    tab.get_by_role("button", name="Add rule").click()
+    rule = tab.get_by_role("row").filter(has_text=clients).filter(has_text=web)
+    rule.get_by_text("TCP 22, 443").wait_for()
+    tab.get_by_label("Ports").fill("99999")
+    tab.get_by_role("button", name="Add rule").click()
+    tab.get_by_text("List ports from 1 to 65535").wait_for()
+    # Groups in use cannot be deleted; the reason is shown.
+    tab.get_by_role("button", name="Delete group " + web).click()
+    tab.get_by_text("Rules use this group").wait_for()
+    tab.get_by_label("Protocol").select_option("icmp")
+    assert tab.get_by_label("Ports").count() == 0
+    # Group, rule and account events appear in the audit log with device decisions.
+    tab.get_by_role("link", name="Audit log").click()
+    tab.get_by_text("Added to group " + web).first.wait_for()
+    tab.get_by_text(f"{clients} → {web}").first.wait_for()
+    tab.get_by_text("Rule added").first.wait_for()
+    tab.get_by_text("Signed in").first.wait_for()
 
     # Administrators create accounts for the console and the agent.
     member, member_password = "qa-" + secrets.token_hex(3), secrets.token_urlsafe(16)
@@ -183,5 +209,5 @@ with sync_playwright() as p:
 
     assert not errors, errors
     browser.close()
-    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, change log, theme, users, "
+    print("PASS: password sign-in, enrollment key, review, stale review, audit, groups and rules, change log, theme, users, "
           "mobile layout, session expiry and user-role view")

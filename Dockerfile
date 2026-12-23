@@ -27,9 +27,9 @@ COPY migrations ./migrations
 RUN cargo build --release --locked --features agent --bin arcsyn-agent
 
 FROM debian:bookworm-slim AS agent
-# ip and wg apply tunnel configuration; ping is for lab checks.
+# ip and wg apply tunnel configuration, nft enforces access rules; ping is for lab checks.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 wireguard-tools iputils-ping ca-certificates \
+    && apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables iputils-ping ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     # A copy without file capabilities: no-new-privileges refuses to run the original,
     # and unprivileged ICMP sockets work without it.

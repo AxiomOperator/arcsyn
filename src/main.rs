@@ -1,6 +1,8 @@
 // Local administrative registry. This process has no packet forwarding privileges.
+mod access;
 mod auth;
 mod devices;
+mod events;
 mod network;
 
 use std::{net::SocketAddr, process::ExitCode, time::Duration};
@@ -28,6 +30,8 @@ fn storage(error: sqlx::Error) -> Failure {
             Some("devices_name_key") => "This name is already registered.",
             Some("devices_public_key_key") => "This public key is already registered.",
             Some("users_username_key") => "This username is already taken.",
+            Some("device_groups_name_key") => "A group with this name already exists.",
+            Some("access_rules_unique") => "This rule already exists.",
             _ => {
                 eprintln!("Unexpected unique violation: {error}");
                 "A conflicting record already exists. Refresh and try again."
@@ -42,7 +46,6 @@ fn storage(error: sqlx::Error) -> Failure {
 #[derive(Clone)]
 struct AppState {
     pool: PgPool,
-    limiter: auth::Limiter,
     network: network::Network,
 }
 impl FromRef<AppState> for PgPool {
@@ -89,11 +92,18 @@ fn app(state: AppState) -> Router {
         .route("/devices/{id}/decisions", post(devices::decide))
         .route("/devices/{id}/enrollment-key", post(devices::reissue_key))
         .route(
-            "/devices/{id}/peers",
-            get(network::list_peers).post(network::add_peer),
+            "/groups",
+            get(access::list_groups).post(access::create_group),
         )
-        .route("/devices/{id}/peers/{peer}", delete(network::remove_peer))
-        .route("/audit", get(devices::audit))
+        .route("/groups/{id}", delete(access::delete_group))
+        .route("/groups/{id}/members", post(access::add_member))
+        .route(
+            "/groups/{id}/members/{device}",
+            delete(access::remove_member),
+        )
+        .route("/rules", get(access::list_rules).post(access::create_rule))
+        .route("/rules/{id}", delete(access::delete_rule))
+        .route("/audit", get(events::audit))
         .route("/users", get(auth::list_users).post(auth::create_user))
         .route("/users/{id}", post(auth::update_user))
         .route_layer(middleware::from_fn(auth::require_admin));
@@ -197,7 +207,6 @@ async fn main() -> ExitCode {
     println!("Registry listening on {addr}");
     let state = AppState {
         pool: pool.clone(),
-        limiter: auth::Limiter::default(),
         network,
     };
     axum::serve(listener, app(state))
@@ -237,7 +246,6 @@ mod api_tests {
                 .unwrap();
             let router = app(AppState {
                 pool: pool.clone(),
-                limiter: auth::Limiter::default(),
                 network: network::Network {
                     prefix: prefix.into(),
                     prefix_len,
@@ -377,9 +385,39 @@ mod api_tests {
         }
         let right = json!({"username": "admin", "password": PASSWORD});
         assert_eq!(
-            lab.call("POST", "/api/login", Some(right), None).await.0,
+            lab.call("POST", "/api/login", Some(right.clone()), None)
+                .await
+                .0,
             StatusCode::TOO_MANY_REQUESTS
         );
+        // The block is stored in the database, so a restarted server keeps it.
+        let restarted = Lab {
+            router: app(AppState {
+                pool: lab.pool.clone(),
+                network: network::Network {
+                    prefix: "100.96.0.0/16".into(),
+                    prefix_len: 16,
+                    refresh_seconds: 30,
+                    ttl_seconds: 300,
+                },
+            }),
+            pool: lab.pool.clone(),
+        };
+        assert_eq!(
+            restarted
+                .call("POST", "/api/login", Some(right), None)
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Five failures and the lockout are in the audit log.
+        let locked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM admin_events WHERE action='sign_in.locked' AND subject='admin'",
+        )
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+        assert_eq!(locked, 1);
     }
 
     #[sqlx::test]
@@ -499,7 +537,12 @@ mod api_tests {
         );
 
         let (_, events) = lab.json("GET", "/api/audit", None, t).await;
-        let events = events.as_array().unwrap();
+        let events: Vec<&Value> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "device")
+            .collect();
         let revisions: Vec<i64> = events
             .iter()
             .map(|e| e["revision"].as_i64().unwrap())
@@ -688,76 +731,186 @@ mod api_tests {
         assert_eq!(device["address"], "10.9.0.1");
     }
 
+    /// Current revision of a device, for decisions after access changes bump it.
+    async fn revision(lab: &Lab, admin: &str, id: &str) -> i64 {
+        let (_, devices) = lab.json("GET", "/api/devices", None, Some(admin)).await;
+        devices
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id)
+            .unwrap()["revision"]
+            .as_i64()
+            .unwrap()
+    }
+    async fn decide(lab: &Lab, admin: &str, id: &str, state: &str) -> StatusCode {
+        let body =
+            json!({"revision": revision(lab, admin, id).await, "state": state, "reason": "test"});
+        lab.call(
+            "POST",
+            &format!("/api/devices/{id}/decisions"),
+            Some(body),
+            Some(admin),
+        )
+        .await
+        .0
+    }
+    async fn group(lab: &Lab, admin: &str, name: &str, members: &[&str]) -> String {
+        let (status, created) = lab
+            .json(
+                "POST",
+                "/api/groups",
+                Some(json!({"name": name})),
+                Some(admin),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        for device in members {
+            let path = format!("/api/groups/{id}/members");
+            let body = json!({"device": device});
+            assert_eq!(
+                lab.call("POST", &path, Some(body), Some(admin)).await.0,
+                StatusCode::CREATED
+            );
+        }
+        id
+    }
+    async fn rule(
+        lab: &Lab,
+        admin: &str,
+        from: &str,
+        to: &str,
+        protocol: &str,
+        ports: &str,
+    ) -> (StatusCode, Value) {
+        let body = json!({"source_group": from, "destination_group": to, "protocol": protocol, "ports": ports});
+        lab.json("POST", "/api/rules", Some(body), Some(admin))
+            .await
+    }
+
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
-    async fn peering_rules(pool: PgPool) {
+    async fn groups_and_rules(pool: PgPool) {
         let lab = Lab::new(pool).await;
         let admin = lab.login("admin", PASSWORD).await;
         let t = Some(admin.as_str());
         let (_, a) = approved_device(&lab, &admin, "a", 1).await;
         let (_, b) = approved_device(&lab, &admin, "b", 2).await;
-        let peers = format!("/api/devices/{a}/peers");
+
+        // Names follow device-name rules and are unique.
+        for bad in ["", "Bad Name", "-x"] {
+            let body = json!({"name": bad});
+            assert_eq!(
+                lab.call("POST", "/api/groups", Some(body), t).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let web = group(&lab, &admin, "web", &[&b]).await;
         assert_eq!(
-            lab.call("POST", &peers, Some(json!({"peer": a})), t)
-                .await
-                .0,
-            StatusCode::BAD_REQUEST
-        );
-        let (status, list) = lab.json("POST", &peers, Some(json!({"peer": b})), t).await;
-        assert_eq!(
-            (status, list[0]["name"].as_str()),
-            (StatusCode::CREATED, Some("b"))
-        );
-        assert_eq!(
-            lab.call("POST", &peers, Some(json!({"peer": b})), t)
+            lab.call("POST", "/api/groups", Some(json!({"name": "WEB"})), t)
                 .await
                 .0,
             StatusCode::CONFLICT
         );
-        let (_, from_b) = lab
-            .json("GET", &format!("/api/devices/{b}/peers"), None, t)
-            .await;
-        assert_eq!(from_b[0]["name"], "a");
-        // Both devices get a new revision and an audit entry.
+        let clients = group(&lab, &admin, "clients", &[&a]).await;
+
+        // Membership changes give the device a new revision and history entry.
+        assert_eq!(revision(&lab, &admin, &b).await, 3);
+        let members = format!("/api/groups/{web}/members");
+        assert_eq!(
+            lab.call("POST", &members, Some(json!({"device": b})), t)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+
+        // Ports are validated, canonicalized and only allowed for TCP and UDP.
+        for (protocol, ports) in [("tcp", "0"), ("tcp", "90-80"), ("icmp", "22"), ("sctp", "")] {
+            assert_eq!(
+                rule(&lab, &admin, &clients, &web, protocol, ports).await.0,
+                StatusCode::BAD_REQUEST,
+                "{protocol} {ports}"
+            );
+        }
+        let (status, created) = rule(&lab, &admin, &clients, &web, "TCP", "443, 22").await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(
+            (
+                created["ports"].as_str(),
+                created["source"]["name"].as_str()
+            ),
+            (Some("22,443"), Some("clients"))
+        );
+        assert_eq!(
+            rule(&lab, &admin, &clients, &web, "tcp", "22,443").await.0,
+            StatusCode::CONFLICT
+        );
+
+        // A group in use cannot be deleted; an unused one can, and its members are told.
+        assert_eq!(
+            lab.call("DELETE", &format!("/api/groups/{web}"), None, t)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let spare = group(&lab, &admin, "spare", &[&a]).await;
+        assert_eq!(
+            lab.call("DELETE", &format!("/api/groups/{spare}"), None, t)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+
+        // Revoked devices cannot join groups.
+        assert_eq!(decide(&lab, &admin, &b, "revoked").await, StatusCode::OK);
+        assert_eq!(
+            lab.call(
+                "POST",
+                &format!("/api/groups/{clients}/members"),
+                Some(json!({"device": b})),
+                t
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        // Every change is in the audit log.
         let (_, events) = lab.json("GET", "/api/audit", None, t).await;
-        let reasons: Vec<&str> = events
-            .as_array()
-            .unwrap()
+        let events = events.as_array().unwrap();
+        let admin_actions: Vec<&str> = events
             .iter()
-            .take(2)
+            .filter(|e| e["kind"] == "admin")
+            .map(|e| e["action"].as_str().unwrap())
+            .collect();
+        for action in [
+            "group.created",
+            "group.deleted",
+            "rule.created",
+            "sign_in.succeeded",
+        ] {
+            assert!(
+                admin_actions.contains(&action),
+                "{action} in {admin_actions:?}"
+            );
+        }
+        let reasons: Vec<&str> = events
+            .iter()
+            .filter(|e| e["kind"] == "device")
             .map(|e| e["reason"].as_str().unwrap())
             .collect();
-        assert!(
-            reasons.contains(&"Peering with b added") && reasons.contains(&"Peering with a added"),
-            "{reasons:?}"
-        );
+        for reason in [
+            "Added to group web",
+            "Added to group spare",
+            "Removed from group spare: group deleted",
+        ] {
+            assert!(reasons.contains(&reason), "{reason} in {reasons:?}");
+        }
 
-        let revoke = json!({"revision": 3, "state": "revoked", "reason": "test"});
-        assert_eq!(
-            lab.call(
-                "POST",
-                &format!("/api/devices/{b}/decisions"),
-                Some(revoke),
-                t
-            )
-            .await
-            .0,
-            StatusCode::OK
-        );
-        let (_, c) = approved_device(&lab, &admin, "c", 3).await;
-        assert_eq!(
-            lab.call(
-                "POST",
-                &format!("/api/devices/{c}/peers"),
-                Some(json!({"peer": b})),
-                t
-            )
-            .await
-            .0,
-            StatusCode::CONFLICT
-        );
-
-        let one = format!("/api/devices/{a}/peers/{b}");
+        let (_, rules) = lab.json("GET", "/api/rules", None, t).await;
+        let id = rules[0]["id"].as_str().unwrap();
+        let one = format!("/api/rules/{id}");
         assert_eq!(
             lab.call("DELETE", &one, None, t).await.0,
             StatusCode::NO_CONTENT
@@ -770,7 +923,66 @@ mod api_tests {
 
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
-    async fn desired_state_follows_approval_and_peering(pool: PgPool) {
+    async fn account_changes_are_audited(pool: PgPool) {
+        let lab = Lab::new(pool).await;
+        let admin = lab.login("admin", PASSWORD).await;
+        let t = Some(admin.as_str());
+        let new_user = json!({"username": "member", "password": PASSWORD, "role": "user"});
+        let (_, user) = lab.json("POST", "/api/users", Some(new_user), t).await;
+        let path = format!("/api/users/{}", user["id"].as_str().unwrap());
+        lab.call(
+            "POST",
+            &path,
+            Some(json!({"password": "another long password"})),
+            t,
+        )
+        .await;
+        let wrong = json!({"username": "member", "password": "wrong password!"});
+        lab.call("POST", "/api/login", Some(wrong), None).await;
+        lab.call("POST", &path, Some(json!({"disabled": true})), t)
+            .await;
+        lab.call("POST", "/api/logout", Some(json!({})), t).await;
+
+        let admin = lab.login("admin", PASSWORD).await;
+        let (_, events) = lab.json("GET", "/api/audit", None, Some(&admin)).await;
+        let seen: Vec<(String, String, String)> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "admin")
+            .map(|e| {
+                (
+                    e["actor"].as_str().unwrap().to_owned(),
+                    e["action"].as_str().unwrap().to_owned(),
+                    e["subject"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for expected in [
+            ("admin", "user.created", "member"),
+            ("admin", "user.password_reset", "member"),
+            ("anonymous", "sign_in.failed", "member"),
+            ("admin", "user.disabled", "member"),
+            ("admin", "session.signed_out", "admin"),
+            ("admin", "sign_in.succeeded", "admin"),
+        ] {
+            let expected = (
+                expected.0.to_owned(),
+                expected.1.to_owned(),
+                expected.2.to_owned(),
+            );
+            assert!(seen.contains(&expected), "{expected:?} in {seen:?}");
+        }
+        // Unknown usernames are attacker-chosen text: they are throttled but not logged.
+        let ghost = json!({"username": "nobody-here", "password": "wrong password!"});
+        lab.call("POST", "/api/login", Some(ghost), None).await;
+        let (_, events) = lab.json("GET", "/api/audit", None, Some(&admin)).await;
+        assert!(!events.to_string().contains("nobody-here"));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn desired_state_follows_approval_and_rules(pool: PgPool) {
         let lab = Lab::new(pool).await;
         let admin = lab.login("admin", PASSWORD).await;
         let t = Some(admin.as_str());
@@ -788,13 +1000,9 @@ mod api_tests {
             enrolled.push((device["id"].as_str().unwrap().to_owned(), token));
         }
         let [(a, ta), (b, tb)] = <[(String, String); 2]>::try_from(enrolled).unwrap();
-        let sync = |token: &str, endpoint: Option<&str>| {
-            let body = endpoint.map_or_else(|| json!({}), |e| json!({"endpoint": e}));
-            (Some(body), token.to_owned())
-        };
         let get = async |token: &str, endpoint: Option<&str>| {
-            let (body, token) = sync(token, endpoint);
-            lab.json("POST", "/api/agent/sync", body, Some(&token))
+            let body = json!({"endpoint": endpoint, "capabilities": ["firewall"]});
+            lab.json("POST", "/api/agent/sync", Some(body), Some(token))
                 .await
         };
 
@@ -821,64 +1029,61 @@ mod api_tests {
         assert_eq!(state["refresh_seconds"], 30);
         assert_eq!(state["expires_in_seconds"], 300);
 
-        // Approved without a peering: an address but no peers.
+        // Approved without a rule: an address but no peers and nothing accepted.
         for id in [&a, &b] {
-            let approve = json!({"revision": 2, "state": "approved", "reason": "test"});
-            assert_eq!(
-                lab.call(
-                    "POST",
-                    &format!("/api/devices/{id}/decisions"),
-                    Some(approve),
-                    t
-                )
-                .await
-                .0,
-                StatusCode::OK
-            );
+            assert_eq!(decide(&lab, &admin, id, "approved").await, StatusCode::OK);
         }
-        let (_, unpeered) = get(&ta, None).await;
-        assert_eq!(unpeered["interface"]["address"], "100.96.0.1/16");
-        assert_eq!(unpeered["peers"], json!([]));
+        let (_, alone) = get(&ta, None).await;
+        assert_eq!(alone["interface"]["address"], "100.96.0.1/16");
+        assert_eq!(alone["peers"], json!([]));
+        assert_eq!(alone["firewall"]["inbound"], json!([]));
         assert_eq!(get(&tb, Some("node-b")).await.0, StatusCode::BAD_REQUEST);
         let (_, own) = get(&tb, Some("node-b:51820")).await;
         assert_eq!(own["interface"]["address"], "100.96.0.2/16");
 
-        // Peered: each sees the other.
+        // clients → web on TCP 8080: both are peers; only the destination accepts.
+        let clients = group(&lab, &admin, "clients", &[&a]).await;
+        let web = group(&lab, &admin, "web", &[&b]).await;
         assert_eq!(
-            lab.call(
-                "POST",
-                &format!("/api/devices/{a}/peers"),
-                Some(json!({"peer": b})),
-                t
-            )
-            .await
-            .0,
+            rule(&lab, &admin, &clients, &web, "tcp", "8080").await.0,
             StatusCode::CREATED
         );
-        let (_, peered) = get(&ta, Some("node-a:51820")).await;
+        let (_, from_a) = get(&ta, Some("node-a:51820")).await;
         assert_eq!(
-            peered["peers"],
+            from_a["peers"],
             json!([{"name": "node-b", "public_key": key(2), "allowed_ips": ["100.96.0.2/32"], "endpoint": "node-b:51820"}])
         );
-        assert_ne!(peered["version"], unpeered["version"]);
+        assert_eq!(from_a["firewall"]["inbound"], json!([]));
+        assert_ne!(from_a["version"], alone["version"]);
         let (_, from_b) = get(&tb, Some("node-b:51820")).await;
         assert_eq!(from_b["peers"][0]["endpoint"], "node-a:51820");
         assert_eq!(
+            from_b["firewall"]["inbound"],
+            json!([{"sources": ["100.96.0.1"], "protocol": "tcp", "ports": ["8080"]}])
+        );
+        assert_eq!(
             get(&ta, Some("node-a:51820")).await.1["version"],
-            peered["version"]
+            from_a["version"]
         );
 
-        // Quarantine removes the device from its peer and takes away its own interface.
-        let quarantine = json!({"revision": 4, "state": "quarantined", "reason": "test"});
-        assert_eq!(
-            lab.call(
+        // An agent that cannot enforce rules gets no peers.
+        let (_, old) = lab
+            .json(
                 "POST",
-                &format!("/api/devices/{b}/decisions"),
-                Some(quarantine),
-                t
+                "/api/agent/sync",
+                Some(json!({"endpoint": "node-b:51820"})),
+                Some(&tb),
             )
-            .await
-            .0,
+            .await;
+        assert_eq!(
+            (old["peers"].clone(), old["notice"].is_string()),
+            (json!([]), true)
+        );
+        assert_eq!(old["firewall"]["inbound"], json!([]));
+
+        // Quarantine removes the device from its peer and takes away its own interface.
+        assert_eq!(
+            decide(&lab, &admin, &b, "quarantined").await,
             StatusCode::OK
         );
         // The agent reports its endpoint on every sync; omitting it clears the stored value.
@@ -886,18 +1091,7 @@ mod api_tests {
         assert!(get(&tb, None).await.1["interface"].is_null());
 
         // Revoked devices keep their credential only to learn they are revoked.
-        let revoke = json!({"revision": 5, "state": "revoked", "reason": "test"});
-        assert_eq!(
-            lab.call(
-                "POST",
-                &format!("/api/devices/{b}/decisions"),
-                Some(revoke),
-                t
-            )
-            .await
-            .0,
-            StatusCode::OK
-        );
+        assert_eq!(decide(&lab, &admin, &b, "revoked").await, StatusCode::OK);
         let (_, revoked) = get(&tb, None).await;
         assert_eq!(
             (

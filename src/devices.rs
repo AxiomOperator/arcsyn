@@ -404,18 +404,6 @@ pub async fn mine(
         .map_err(storage)?,
     ))
 }
-pub async fn audit(State(pool): State<PgPool>) -> Result<Json<Value>> {
-    let rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(e) || jsonb_build_object('name',d.name)
-        FROM audit_events e JOIN devices d ON e.device_id=d.id
-        ORDER BY e.occurred_at DESC, e.revision DESC, e.id LIMIT 200",
-    )
-    .fetch_all(&pool)
-    .await
-    .map_err(storage)?;
-    Ok(Json(json!(rows)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
