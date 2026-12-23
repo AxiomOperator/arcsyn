@@ -68,7 +68,13 @@ type Device = {
   public_key: string | null;
   revision: number;
   owner: string | null;
+  /** Overlay address, assigned on first approval. */
+  address: string | null;
+  /** Where peers reach the device, as its agent last reported. */
+  endpoint: string | null;
+  last_seen: string | null;
 };
+type PeerSummary = { id: string; name: string; state: Status };
 /** A device returned together with a newly issued enrollment key. */
 type Issued = Device & { enrollment_key?: string; expires_at?: string };
 type Account = {
@@ -125,9 +131,13 @@ class ApiError extends Error {
     super(message);
   }
 }
-async function api<T>(path: string, data?: object): Promise<T> {
+async function api<T>(
+  path: string,
+  data?: object,
+  method?: "DELETE",
+): Promise<T> {
   const r = await fetch("/api/" + path, {
-    method: data ? "POST" : "GET",
+    method: method ?? (data ? "POST" : "GET"),
     headers: {
       ...(secret ? { Authorization: "Bearer " + secret } : {}),
       ...(data ? { "Content-Type": "application/json" } : {}),
@@ -501,6 +511,106 @@ function AddDevice({ close }: { close: () => void }) {
     </Dialog>
   );
 }
+/** Peerings are the access grant: an approved device reaches only its approved peers. */
+function Peers({
+  device,
+  onChanged,
+}: {
+  device: Device;
+  onChanged: () => Promise<void>;
+}) {
+  const peers = useQuery({
+    queryKey: ["peers", device.id],
+    queryFn: () => api<PeerSummary[]>("devices/" + device.id + "/peers"),
+  });
+  // Always fetch when the dialog opens, so devices enrolled since the list loaded can be chosen.
+  const { data: devices = noDevices } = useQuery({
+    queryKey: ["devices"],
+    queryFn: () => api<Device[]>("devices"),
+    refetchOnMount: "always",
+  });
+  const [choice, setChoice] = useState("");
+  const add = useMutation({
+    mutationFn: (peer: string) =>
+      api("devices/" + device.id + "/peers", { peer }),
+    onSuccess: async () => {
+      setChoice("");
+      await onChanged();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (peer: string) =>
+      api("devices/" + device.id + "/peers/" + peer, undefined, "DELETE"),
+    onSuccess: onChanged,
+  });
+  const linked = new Set((peers.data ?? []).map((p) => p.id));
+  const candidates = devices.filter(
+    (d) => d.id !== device.id && d.state !== "revoked" && !linked.has(d.id),
+  );
+  const error = add.error ?? remove.error ?? peers.error;
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3">
+      <legend className="px-1 text-sm font-semibold">Peers</legend>
+      <p className="text-xs text-slate-500">
+        Approval alone grants no access. While both are approved, this device
+        and its peers receive each other's tunnel configuration.
+      </p>
+      {peers.data?.length ? (
+        <ul className="space-y-2">
+          {peers.data.map((p) => (
+            <li key={p.id} className="flex items-center gap-3 text-sm">
+              <span className="font-semibold break-all">{p.name}</span>
+              <Badge status={p.state} />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="ml-auto"
+                aria-label={"Remove peer " + p.name}
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(p.id)}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-slate-500">
+          {peers.isPending ? "Loading…" : "No peers yet."}
+        </p>
+      )}
+      {candidates.length > 0 && (
+        <div className="flex gap-2">
+          <select
+            aria-label="Device to peer with"
+            className="flex-1"
+            value={choice}
+            onChange={(e) => setChoice(e.target.value)}
+          >
+            <option value="">Choose a device…</option>
+            {candidates.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} ({d.state})
+              </option>
+            ))}
+          </select>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-auto"
+            disabled={!choice || add.isPending}
+            onClick={() => add.mutate(choice)}
+          >
+            Add peer
+          </Button>
+        </div>
+      )}
+      {error && <Alert>{error.message}</Alert>}
+    </fieldset>
+  );
+}
 function Review({
   device: opened,
   close,
@@ -544,6 +654,14 @@ function Review({
     },
     onError: refreshAfterConflict,
   });
+  // Peering changes give both devices a new revision; pick it up so decisions still apply.
+  const reload = async () => {
+    await queryClient.invalidateQueries();
+    const fresh = queryClient
+      .getQueryData<Device[]>(["devices"])
+      ?.find((d) => d.id === device.id);
+    if (fresh) setDevice(fresh);
+  };
   if (issued) return <EnrollmentKey issued={issued} close={close} />;
   const options = transitions[device.state];
   const error = notice || change.error?.message || reissue.error?.message;
@@ -576,7 +694,28 @@ function Review({
               Enrolled from the agent by {device.owner}
             </p>
           )}
+          {device.public_key && (
+            <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+              <dt className="text-slate-500">Address</dt>
+              <dd className="font-mono">
+                {device.address ?? "Assigned on first approval"}
+              </dd>
+              <dt className="text-slate-500">Endpoint</dt>
+              <dd className="font-mono break-all">
+                {device.endpoint ?? "Not published"}
+              </dd>
+              <dt className="text-slate-500">Agent last seen</dt>
+              <dd>
+                {device.last_seen
+                  ? new Date(device.last_seen).toLocaleString()
+                  : "Never"}
+              </dd>
+            </dl>
+          )}
         </div>
+        {device.state !== "revoked" && (
+          <Peers device={device} onChanged={reload} />
+        )}
         {device.state === "enrolling" && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
             <p className="text-sm text-slate-600">
@@ -695,6 +834,16 @@ function Devices() {
           <span className="text-slate-500">{row.original.owner ?? "—"}</span>
         ),
       },
+      {
+        accessorKey: "address",
+        header: "Address",
+        cell: ({ row }) =>
+          row.original.address ? (
+            <code className="text-xs">{row.original.address}</code>
+          ) : (
+            <span className="text-slate-400">—</span>
+          ),
+      },
       { accessorKey: "revision", header: "Revision" },
       {
         id: "actions",
@@ -727,6 +876,9 @@ function Devices() {
   );
   const table = useReactTable({
     autoResetPageIndex: false,
+    // Key rows by device, not position: the list re-sorts as devices change, and
+    // index keys would let a click land on whichever device moved into that row.
+    getRowId: (d) => d.id,
     data: rows,
     columns,
     getCoreRowModel: getCoreRowModel(),

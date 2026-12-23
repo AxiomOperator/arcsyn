@@ -1,0 +1,110 @@
+"""Tunnel acceptance test with two disposable WireGuard containers.
+
+Start the lab with short timers first, from the directory containing compose.yaml:
+
+    MESH_REFRESH_SECONDS=3 MESH_CONFIG_TTL_SECONDS=12 docker compose --profile tunnel up -d --build registry
+    python3 tests/tunnel.py
+
+Needs LAB_ADMIN_PASSWORD (and LAB_ADMIN_USERNAME if not admin). Creates synthetic
+devices, revokes one, and briefly stops the registry to test configuration expiry.
+Changes nothing outside the containers' own network namespaces.
+"""
+import json, os, secrets, subprocess, time, urllib.error, urllib.request
+
+server = os.environ.get("MESH_URL", "http://127.0.0.1:8080").rstrip("/")
+refresh = int(os.environ.get("MESH_REFRESH_SECONDS", "3"))
+ttl = int(os.environ.get("MESH_CONFIG_TTL_SECONDS", "12"))
+compose = ["docker", "compose", "--profile", "tunnel"]
+
+def call(path, payload=None, token=None, method=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(server + "/api/" + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=10) as r:
+        body = r.read()
+        return json.loads(body) if body else None
+
+def sh(*args, check=True):
+    result = subprocess.run([*compose, *args], capture_output=True, text=True)
+    if check and result.returncode:
+        raise SystemExit(f"{' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
+    return result
+
+def wait(description, condition, timeout=refresh * 4 + 10):
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        if condition():
+            elapsed = time.monotonic() - start
+            print(f"  {description}: {elapsed:.1f}s")
+            return elapsed
+        time.sleep(0.5)
+    raise SystemExit(f"Timed out after {timeout}s waiting until {description}")
+
+def has_interface(node):
+    return sh("exec", "-T", node, "ip", "link", "show", "dev", "mesh0", check=False).returncode == 0
+
+def pings(node, address):
+    return sh("exec", "-T", node, "ping", "-c", "1", "-W", "1", address, check=False).returncode == 0
+
+def running(node):
+    return bool(sh("ps", "-q", "--status", "running", node).stdout.strip())
+
+admin = call("login", {"username": os.environ.get("LAB_ADMIN_USERNAME", "admin"),
+                       "password": os.environ["LAB_ADMIN_PASSWORD"].strip()})["token"]
+tag = secrets.token_hex(3)
+ids = {}
+for node in ("node-a", "node-b"):
+    issued = call("devices", {"name": f"{node}-{tag}"}, admin)
+    ids[node] = issued["id"]
+    sh("run", "--rm", "-T", node, "enroll", "--key", issued["enrollment_key"], "--force")
+sh("up", "-d", "--force-recreate", "node-a", "node-b")
+
+def device(node):
+    return next(d for d in call("devices", token=admin) if d["id"] == ids[node])
+def decide(node, state):
+    call(f"devices/{ids[node]}/decisions", {"revision": device(node)["revision"], "state": state, "reason": "tunnel test"}, admin)
+
+print("1. Pending devices get no interface")
+wait("both agents checked in", lambda: all(device(n)["last_seen"] for n in ids))
+time.sleep(refresh)
+assert not has_interface("node-a") and not has_interface("node-b")
+
+print("2. Approved devices without a peering get an address but cannot reach each other")
+decide("node-a", "approved")
+decide("node-b", "approved")
+address = {n: device(n)["address"] for n in ids}
+wait("both interfaces up", lambda: has_interface("node-a") and has_interface("node-b"))
+assert not pings("node-a", address["node-b"])
+
+print("3. Peering connects them")
+call(f"devices/{ids['node-a']}/peers", {"peer": ids["node-b"]}, admin)
+wait("node-a reaches node-b over the tunnel", lambda: pings("node-a", address["node-b"]))
+assert pings("node-b", address["node-a"])
+
+print("4. Quarantine removes access on both sides")
+decide("node-b", "quarantined")
+cut = wait("node-a can no longer reach node-b", lambda: not pings("node-a", address["node-b"]))
+wait("node-b's interface is removed", lambda: not has_interface("node-b"))
+peers = sh("exec", "-T", "node-a", "wg", "show", "mesh0", "peers").stdout.split()
+assert peers == [], peers
+decide("node-b", "approved")
+wait("access returns after reapproval", lambda: pings("node-a", address["node-b"]))
+
+print("5. Revocation is final, including after a restart")
+decide("node-b", "revoked")
+wait("node-b's agent stops", lambda: not running("node-b"))
+wait("node-a drops node-b", lambda: not pings("node-a", address["node-b"]))
+sh("up", "-d", "node-b")
+wait("restarted node-b's agent stops again", lambda: not running("node-b"))
+assert "was revoked" in sh("logs", "--tail", "5", "node-b").stdout
+
+print("6. A configuration expires when the registry is unreachable")
+sh("stop", "registry")
+expired = wait("node-a removes its interface", lambda: not has_interface("node-a"), timeout=ttl + refresh * 2 + 15)
+sh("start", "registry")
+wait("node-a comes back after the registry returns", lambda: has_interface("node-a"), timeout=60)
+
+print(f"PASS: tunnel acceptance. Quarantine cut access in {cut:.1f}s "
+      f"(refresh {refresh}s); configuration expired {expired:.1f}s after the registry stopped (TTL {ttl}s)")

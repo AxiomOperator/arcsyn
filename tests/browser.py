@@ -79,6 +79,24 @@ with sync_playwright() as p:
     tab.get_by_text("Lab review", exact=True).first.wait_for()
     tab.get_by_text("Enrolled with an enrollment key").first.wait_for()
 
+    # Approved devices get an overlay address; peering from the review dialog grants access.
+    tab.get_by_role("link", name="Devices").click()
+    row_of(name).get_by_text("100.96.").wait_for()
+    peer_name = "peer-" + secrets.token_hex(3)
+    other = post("devices", {"name": peer_name, "public_key": new_key()}, second_admin)
+    post(f"devices/{other['id']}/decisions", {"revision": 1, "state": "approved", "reason": "Peer test"}, second_admin)
+    tab.get_by_role("link", name="Audit log").click()
+    tab.get_by_role("link", name="Devices").click()
+    row_of(name).get_by_text("Review").click()
+    tab.get_by_text("No peers yet.").wait_for()
+    tab.get_by_label("Device to peer with").select_option(label=f"{peer_name} (approved)")
+    tab.get_by_role("button", name="Add peer").click()
+    tab.get_by_role("button", name=f"Remove peer {peer_name}").wait_for()
+    # Peering bumps the revision; the dialog picks it up, so a decision still applies.
+    tab.get_by_label("Reason").fill("Decided after peering")
+    tab.get_by_text("Save decision").click()
+    row_of(name).get_by_text("quarantined").wait_for()
+
     # Administrators create accounts for the console and the agent.
     member, member_password = "qa-" + secrets.token_hex(3), secrets.token_urlsafe(16)
     tab.get_by_role("link", name="Users").click()
@@ -122,5 +140,5 @@ with sync_playwright() as p:
 
     assert not errors, errors
     browser.close()
-    print("PASS: password sign-in, enrollment key, review, stale review, audit, users, "
+    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, users, "
           "mobile layout, session expiry and user-role view")

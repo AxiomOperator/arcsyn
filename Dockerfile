@@ -16,7 +16,7 @@ COPY src ./src
 COPY migrations ./migrations
 RUN touch src/main.rs && cargo build --release --locked --bin mesh-control
 
-# Optional agent image for lab enrollment tests: docker compose --profile agent run --rm agent --help
+# Agent image for lab enrollment and tunnel tests. Runs unprivileged unless a tunnel needs NET_ADMIN.
 FROM rust:1.90-bookworm AS agent-build
 WORKDIR /build
 COPY Cargo.* ./
@@ -25,7 +25,14 @@ COPY migrations ./migrations
 RUN cargo build --release --locked --features agent --bin mesh-agent
 
 FROM debian:bookworm-slim AS agent
-RUN mkdir /state && chown 10001:10001 /state
+# ip and wg apply tunnel configuration; ping is for lab checks.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 wireguard-tools iputils-ping ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    # A copy without file capabilities: no-new-privileges refuses to run the original,
+    # and unprivileged ICMP sockets work without it.
+    && cp /usr/bin/ping /usr/local/bin/ping \
+    && mkdir /state && chown 10001:10001 /state
 COPY --from=agent-build /build/target/release/mesh-agent /usr/local/bin/mesh-agent
 USER 10001:10001
 ENV MESH_AGENT_DIR=/state

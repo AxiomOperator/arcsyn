@@ -2,7 +2,7 @@
 
 An independent start on a self-hosted WireGuard control plane. “Mesh Control” is a working directory and UI label. No NetBird code, APIs, client compatibility, production configuration or credentials are included.
 
-**This is an administrative registry. It cannot connect endpoints or enforce network access.** Use synthetic data on a trusted workstation. Devices enroll with the `mesh-agent` client, which generates the WireGuard key pair locally and sends only the public key. An administrator then records a review decision. Approval does not establish ownership of a key or provision routes.
+**This is a lab control plane.** It enrolls devices, records review decisions, and gives approved, explicitly peered Linux devices a WireGuard tunnel to each other. Use synthetic data and disposable machines on a trusted network. Devices enroll with the `mesh-agent` client, which generates the WireGuard key pair locally and sends only the public key. There is no port-level policy, NAT traversal, relay or routing to other networks yet.
 
 ## Run in a disposable local lab
 
@@ -20,11 +20,32 @@ On Windows, substitute `py -3 lab.py` for the first command. Wait for the regist
 2. Enroll with the lab agent container: `docker compose --profile agent run --rm agent enroll --key <key>`. The device moves from enrolling to pending. Open **Review**, compare the public key with the one the agent printed, select **Approved** and record a reason.
 3. Review the device again, quarantine it, then approve or permanently revoke it. Revocation reserves the name and public key in this lab.
 4. Open **Users**, add an account with the user role, then enroll a second device as that user: `docker compose --profile agent run --rm agent login --username <user> --name lab-node-02 --force`. The agent prompts for the password. Sign in to the console as that user to see **My devices**.
-5. Open **Audit log**. Verify the sequence, notes and actors. A second tab submitting an old revision receives a conflict. Nothing is saved: the review reloads the current state and asks you to decide again.
+5. Open **Audit log**. Verify the sequence, notes and actors.
+6. Try a real tunnel between two disposable containers: see [Tunnel lab](#tunnel-lab). A second tab submitting an old revision receives a conflict. Nothing is saved: the review reloads the current state and asks you to decide again.
 
 Stop with `docker compose down`. The registry finishes in-flight requests and exits on SIGTERM. Docker reports it healthy once `/healthz` answers. Named volumes remain. Remove the agent's saved key with `docker volume rm mesh-control-lab_agent-state`. No services need privileged mode, a TUN device or network administration rights. The lab publishes only the loopback HTTP port. Do not proxy it to other machines.
 
 Use `docker compose --profile services up -d` to additionally start isolated NATS JetStream, Valkey and ClickHouse instances. They have no host ports or application integrations in 0.1. Stop the whole set with `docker compose --profile services down`. The optional services are for local experimentation and need their own credentials, access controls and TLS before integration.
+
+## Tunnel lab
+
+Approval gives a device an overlay address (from `MESH_OVERLAY_PREFIX`, default `100.96.0.0/16`) but no access. Two devices reach each other only after an administrator peers them: open **Review** on either device and use **Peers**. Both must be approved. Port-level rules are not implemented yet: peers can reach every port the other device listens on over the overlay.
+
+The `tunnel` profile runs two agent containers, `node-a` and `node-b`, each with only the `NET_ADMIN` capability in its own network namespace. They do not change the host's network.
+
+```sh
+docker compose --profile tunnel build
+# Add node-a and node-b in the console without public keys, then enroll each with its key:
+docker compose --profile tunnel run --rm node-a enroll --key <key for node-a>
+docker compose --profile tunnel run --rm node-b enroll --key <key for node-b>
+docker compose --profile tunnel up -d node-a node-b
+# Approve both, peer them, then:
+docker compose --profile tunnel exec node-a ping -c 3 <node-b address>
+```
+
+`python3 tests/tunnel.py` automates this and checks each rule: pending gets nothing, approved without peering cannot connect, peering connects, quarantine cuts both sides, revocation survives restarts, and configurations expire when the registry is unreachable. Start the registry with `MESH_REFRESH_SECONDS=3 MESH_CONFIG_TTL_SECONDS=12` for a fast run.
+
+Agents fetch their configuration every `MESH_REFRESH_SECONDS` (default 30), so access changes reach both sides within about one interval. An agent that cannot reach the registry keeps its last configuration for `MESH_CONFIG_TTL_SECONDS` (default 300) and then removes the interface. Lower values cut access faster when the registry is down; higher values ride out longer registry outages.
 
 ## Develop without Docker
 
@@ -51,11 +72,15 @@ cargo build --release --locked --features agent --bin mesh-agent
 mesh-agent enroll --server http://127.0.0.1:8080 --key <enrollment key>
 mesh-agent login --server http://127.0.0.1:8080 --username <user> [--name <device>]
 mesh-agent status
+sudo mesh-agent up --endpoint <reachable address>:51820   # Linux: run the tunnel
+sudo mesh-agent down
 ```
 
 - `enroll` uses a single-use key issued from **Add device** or **Review → New key**.
 - `login` signs in with a username and password (prompted, or `MESH_PASSWORD`), enrolls the device under that account and signs out. The device name defaults to the hostname.
 - Keys are stored in `%LOCALAPPDATA%\mesh-control` on Windows and `~/.config/mesh-control` elsewhere (override with `--state-dir` or `MESH_AGENT_DIR`). The private key file is readable only by the current user. `--force` replaces an existing enrollment with a new key pair.
+- Enrollment also issues a device credential (`device.token`). `up` uses it to fetch the device's configuration; it is separate from any user account and stops working when the device is revoked. Devices enrolled before 0.2 have none: enroll them again with `--force`.
+- `up` is Linux only. It needs `CAP_NET_ADMIN` (usually root), iproute2 and wireguard-tools, and manages one interface (`mesh0` by default) with `ip` and `wg`. It always starts from a clean interface, applies only what the registry returns, removes the interface when the device is not approved or the configuration expires, and exits when the device is revoked. `--endpoint` publishes where peers can reach this device; omit it behind NAT and the device connects out to peers that publish one. Open the UDP listen port (51820 by default) in the host firewall.
 - Building on Windows needs the Visual Studio C++ build tools. Without them, use the agent container described above.
 - The agent warns when the server URL is plain HTTP and not loopback: passwords and keys would cross the network unencrypted.
 
@@ -79,6 +104,6 @@ The second test can also use a local Chromium binary specified by the CHROMIUM e
 - The console and the agent sign in with the same accounts: Argon2id password hashes and 12-hour server-side sessions, stored only as SHA-256 digests. The console keeps its session token in memory until refresh or sign out, and returns to sign-in if the server ends the session. Five failed sign-ins for a username block it for 15 minutes; the counter is in memory and resets on restart.
 - Two roles: **admin** (everything) and **user** (enrolls devices from the agent and sees only those). Disabling an account or resetting its password ends its sessions. Account changes are logged to stderr, not the audit log.
 - Enrollment keys are single-use, expire after 24 hours, are stored only as SHA-256 digests, and are cancelled by reissuing or revoking the device. Anyone holding a valid key can enroll that one device, so share keys only with the device's operator. Anyone with the token can administer this database. Sign out does not rotate the token.
-- Only the format and nonzero length-32 decoded key are checked. There is no proof of possession, OIDC, tunnel, relay, address allocation, key rotation or policy enforcement yet. The architecture plans Entra ID sign-in; local accounts are a lab stand-in.
+- Only the format and nonzero length-32 decoded key are checked. There is no proof of possession, OIDC, port-level policy, host firewall management, NAT traversal, relay, routing to other networks, Windows tunnel support or key rotation yet. Device credentials do not expire; revoking the device is the way to cut one off. The architecture plans Entra ID sign-in; local accounts are a lab stand-in.
 - Each decision, audit event and outbox entry is committed together. The audit log shows the most recent 200 events. No delivery worker runs. The application database role owns these tables, so this audit history is not tamperproof.
 - Dependency lockfiles are included. Docker image tags are mutable. Pin image digests and review dependency licenses before distribution. No project license has been selected.

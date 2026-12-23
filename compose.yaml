@@ -5,6 +5,9 @@ services:
     environment:
       LAB_ADMIN_USERNAME: ${LAB_ADMIN_USERNAME:-admin}
       LAB_ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?Run python3 lab.py first}
+      MESH_OVERLAY_PREFIX: ${MESH_OVERLAY_PREFIX:-100.96.0.0/16}
+      MESH_REFRESH_SECONDS: ${MESH_REFRESH_SECONDS:-30}
+      MESH_CONFIG_TTL_SECONDS: ${MESH_CONFIG_TTL_SECONDS:-300}
       DATABASE_URL: postgres://mesh:${PG_SECRET:?Run python3 lab.py first}@db:5432/mesh
     ports:
       - "127.0.0.1:8080:8080"
@@ -44,6 +47,38 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+  # Two disposable tunnel endpoints. They need NET_ADMIN to manage a WireGuard
+  # interface, and run as root inside their own network namespace. Nothing here
+  # touches the host's network configuration.
+  node-a: &tunnel-node
+    build:
+      context: .
+      target: agent
+    profiles: [tunnel]
+    user: "0:0"
+    command: ["up"]
+    environment:
+      MESH_SERVER: http://registry:8080
+      MESH_ENDPOINT: node-a:51820
+      # Root-owned state: with every other capability dropped, root cannot write /state.
+      MESH_AGENT_DIR: /node-state
+    volumes: ["node-a-state:/node-state"]
+    depends_on:
+      registry:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt:
+      - no-new-privileges:true
+  node-b:
+    <<: *tunnel-node
+    environment:
+      MESH_SERVER: http://registry:8080
+      MESH_ENDPOINT: node-b:51820
+      # Root-owned state: with every other capability dropped, root cannot write /state.
+      MESH_AGENT_DIR: /node-state
+    volumes: ["node-b-state:/node-state"]
   # Optional lab infrastructure. No host ports and no consumers yet.
   nats:
     image: nats:2.11-alpine
@@ -70,5 +105,7 @@ networks:
 volumes:
   postgres:
   agent-state:
+  node-a-state:
+  node-b-state:
   jetstream:
   events:

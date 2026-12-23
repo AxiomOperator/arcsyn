@@ -47,6 +47,10 @@ jobs:
   lab:
     runs-on: ubuntu-latest
     needs: [rust, ui]
+    env:
+      # Short timers keep the tunnel test fast.
+      MESH_REFRESH_SECONDS: "3"
+      MESH_CONFIG_TTL_SECONDS: "12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,12 +65,12 @@ jobs:
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
           python3 tests/browser.py
-      - name: Agent enrollment
+      - name: Tunnel acceptance (kernel WireGuard between two containers)
         run: |
           set -a; . ./.env; set +a
-          docker compose --profile agent build agent
-          docker compose --profile agent run --rm -T agent --help
+          docker compose --profile tunnel build
+          python3 tests/tunnel.py
       - if: failure()
-        run: docker compose logs
+        run: docker compose --profile tunnel logs
       - if: always()
-        run: docker compose down -v
+        run: docker compose --profile tunnel down -v

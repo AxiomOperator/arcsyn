@@ -11,6 +11,7 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::auth::{Actor, digest, random_token, session_actor};
+use crate::network::{self, DEVICE_TOKEN_PREFIX, Network};
 use crate::{Result, storage};
 
 /// How long an enrollment key stays usable.
@@ -26,6 +27,14 @@ pub struct Device {
     /// Username of the account that enrolled the device from the agent, if any.
     #[sqlx(default)]
     pub owner: Option<String>,
+    /// Overlay address, assigned on first approval and never reused.
+    pub address: Option<String>,
+    /// Where peers can reach the device, as last reported by its agent.
+    pub endpoint: Option<String>,
+    /// When the agent last fetched its configuration. Only filled in by list queries.
+    #[sqlx(default)]
+    #[serde(rename = "last_seen")]
+    pub seen_at: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +115,7 @@ fn with_key(device: &Device, key: &str, expires_at: &str) -> Value {
     value["expires_at"] = json!(expires_at);
     value
 }
-async fn record(
+pub(crate) async fn record(
     tx: &mut Transaction<'_, Postgres>,
     d: &Device,
     old: Option<&str>,
@@ -206,6 +215,7 @@ pub async fn register(
 pub async fn decide(
     Extension(actor): Extension<Actor>,
     State(pool): State<PgPool>,
+    State(net): State<Network>,
     Path(id): Path<Uuid>,
     Json(change): Json<Change>,
 ) -> Result<Json<Device>> {
@@ -228,6 +238,9 @@ pub async fn decide(
             StatusCode::CONFLICT,
             "State changed or action unavailable. Refresh and review.",
         ));
+    }
+    if change.state == "approved" && current.address.is_none() {
+        network::allocate(&mut tx, id, &net).await?;
     }
     let d = sqlx::query_as::<_, Device>(
         "UPDATE devices SET state=$1,revision=revision+1,updated_at=now() WHERE id=$2 RETURNING *",
@@ -294,8 +307,10 @@ pub async fn enroll(
     State(pool): State<PgPool>,
     headers: HeaderMap,
     Json(input): Json<Enrollment>,
-) -> Result<(StatusCode, Json<Device>)> {
+) -> Result<(StatusCode, Json<Value>)> {
     let public_key = checked_key(&input.public_key)?;
+    // The device's own credential for fetching its configuration. Shown once; stored as a digest.
+    let device_token = format!("{DEVICE_TOKEN_PREFIX}{}", random_token());
     let mut tx = pool.begin().await.map_err(storage)?;
     let d = if let Some(key) = input.enrollment_key {
         let device: Option<Uuid> = sqlx::query_scalar(
@@ -318,11 +333,12 @@ pub async fn enroll(
             .await
             .map_err(storage)?;
         let d = sqlx::query_as::<_, Device>(
-            "UPDATE devices SET public_key=$1,state='pending',revision=revision+1,updated_at=now()
+            "UPDATE devices SET public_key=$1,token_hash=$3,state='pending',revision=revision+1,updated_at=now()
             WHERE id=$2 RETURNING *",
         )
         .bind(public_key)
         .bind(device)
+        .bind(digest(&device_token))
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
@@ -342,12 +358,13 @@ pub async fn enroll(
         ))?;
         let name = checked_name(input.name.as_deref().unwrap_or_default())?;
         let mut d = sqlx::query_as::<_, Device>(
-            "INSERT INTO devices(id,name,public_key,owner_id) VALUES($1,$2,$3,$4) RETURNING *",
+            "INSERT INTO devices(id,name,public_key,owner_id,token_hash) VALUES($1,$2,$3,$4,$5) RETURNING *",
         )
         .bind(Uuid::new_v4())
         .bind(name)
         .bind(public_key)
         .bind(actor.id)
+        .bind(digest(&device_token))
         .fetch_one(&mut *tx)
         .await
         .map_err(storage)?;
@@ -357,12 +374,14 @@ pub async fn enroll(
         d
     };
     tx.commit().await.map_err(storage)?;
-    Ok((StatusCode::CREATED, Json(d)))
+    let mut body = json!(d);
+    body["device_token"] = json!(device_token);
+    Ok((StatusCode::CREATED, Json(body)))
 }
 pub async fn list(State(pool): State<PgPool>) -> Result<Json<Vec<Device>>> {
     Ok(Json(
         sqlx::query_as(
-            "SELECT d.*, u.username AS owner FROM devices d LEFT JOIN users u ON u.id=d.owner_id
+            "SELECT d.*, u.username AS owner, to_json(d.last_seen)#>>'{}' AS seen_at FROM devices d LEFT JOIN users u ON u.id=d.owner_id
             ORDER BY d.updated_at DESC, d.id",
         )
         .fetch_all(&pool)
@@ -376,7 +395,7 @@ pub async fn mine(
 ) -> Result<Json<Vec<Device>>> {
     Ok(Json(
         sqlx::query_as(
-            "SELECT d.*, u.username AS owner FROM devices d JOIN users u ON u.id=d.owner_id
+            "SELECT d.*, u.username AS owner, to_json(d.last_seen)#>>'{}' AS seen_at FROM devices d JOIN users u ON u.id=d.owner_id
             WHERE d.owner_id=$1 ORDER BY d.updated_at DESC, d.id",
         )
         .bind(actor.id)
