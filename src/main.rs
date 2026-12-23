@@ -71,9 +71,15 @@ async fn secure_headers(req: Request, next: Next) -> Response {
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-        ),
+        // style-src allows exactly one inline style attribute, by hash: the
+        // `display:block;overflow:visible` that TanStack Charts writes on each chart's
+        // <svg>. Any other inline style is still refused; tests/browser.py fails on
+        // a CSP violation, so a library change to that markup is caught.
+        HeaderValue::from_static(concat!(
+            "default-src 'self'; ",
+            "style-src 'self' 'unsafe-hashes' 'sha256-o/Uyw7zLo4J8BUBBgP512YM+8EomgU1+Z2HO2gZtb3E='; ",
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -104,6 +110,7 @@ fn app(state: AppState) -> Router {
         .route("/rules", get(access::list_rules).post(access::create_rule))
         .route("/rules/{id}", delete(access::delete_rule))
         .route("/audit", get(events::audit))
+        .route("/stats", get(events::stats))
         .route("/users", get(auth::list_users).post(auth::create_user))
         .route("/users/{id}", post(auth::update_user))
         .route_layer(middleware::from_fn(auth::require_admin));
@@ -918,6 +925,60 @@ mod api_tests {
         assert_eq!(
             lab.call("DELETE", &one, None, t).await.0,
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn stats_count_todays_activity(pool: PgPool) {
+        let lab = Lab::new(pool).await;
+        let wrong = json!({"username": "admin", "password": "wrong password!"});
+        lab.call("POST", "/api/login", Some(wrong), None).await;
+        let admin = lab.login("admin", PASSWORD).await;
+        let (_, a) = approved_device(&lab, &admin, "a", 1).await;
+        group(&lab, &admin, "web", &[&a]).await;
+
+        let (status, stats) = lab.json("GET", "/api/stats", None, Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{stats}");
+        assert_eq!(
+            (
+                stats["days"].as_i64(),
+                stats["online_window_seconds"].as_i64()
+            ),
+            (Some(14), Some(90))
+        );
+        let activity = stats["activity"].as_array().unwrap();
+        assert_eq!(activity.len(), 14);
+        assert!(
+            activity
+                .windows(2)
+                .all(|w| w[0]["day"].as_str() < w[1]["day"].as_str())
+        );
+        let today = &activity[13];
+        // Added, approved, then added to a group: three device revisions.
+        assert_eq!(
+            [
+                &today["device_changes"],
+                &today["access_changes"],
+                &today["account_changes"],
+                &today["sign_ins"],
+                &today["failed_sign_ins"],
+            ],
+            [&json!(3), &json!(1), &json!(0), &json!(1), &json!(1)],
+            "{today}"
+        );
+        assert_eq!(
+            stats["agents"],
+            json!({"online": 0, "stale": 0, "never": 1})
+        );
+        // Administrators only.
+        let new_user = json!({"username": "member", "password": PASSWORD, "role": "user"});
+        lab.call("POST", "/api/users", Some(new_user), Some(&admin))
+            .await;
+        let member = lab.login("member", PASSWORD).await;
+        assert_eq!(
+            lab.call("GET", "/api/stats", None, Some(&member)).await.0,
+            StatusCode::FORBIDDEN
         );
     }
 

@@ -9,25 +9,20 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  createRootRoute,
+  createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Link,
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
 import {
-  QueryClient,
   QueryClientProvider,
   useQuery,
   useMutation,
+  type QueryClient,
 } from "@tanstack/react-query";
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-  type ColumnDef,
-} from "@tanstack/react-table";
 import {
   Monitor,
   History,
@@ -49,89 +44,53 @@ import {
   Network,
   Trash2,
   ClipboardList,
+  LayoutDashboard,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemeProvider, useTheme } from "@/components/theme-provider";
 import { ModeToggle } from "@/components/mode-toggle";
 import { changelog } from "./changelog";
+import {
+  api,
+  ApiError,
+  hasSession,
+  setOnUnauthorized,
+  setSessionToken,
+  states,
+  type Account,
+  type Device,
+  type Entry,
+  type Group,
+  type Issued,
+  type Rule,
+  type Session,
+  type Status,
+  type User,
+} from "./api";
+import {
+  auditQuery,
+  devicesQuery,
+  groupsQuery,
+  myDevicesQuery,
+  queryClient,
+  rulesQuery,
+  statsQuery,
+  usersQuery,
+} from "./queries";
+import {
+  DataTable,
+  columnHelper,
+  sortingFromParam,
+  sortingToParam,
+  type Columns,
+} from "./data-table";
 import "./style.css";
 import logoPrimary from "./brand/Logos/arcsyn-primary.svg";
 import logoReverse from "./brand/Logos/arcsyn-reverse.svg";
 
-const states = [
-  "enrolling",
-  "pending",
-  "approved",
-  "quarantined",
-  "revoked",
-] as const;
-type Status = (typeof states)[number];
-type Role = "admin" | "user";
-type User = { username: string; role: Role };
-type Session = { token: string; expires_at: string; user: User };
-type Device = {
-  id: string;
-  name: string;
-  state: Status;
-  public_key: string | null;
-  revision: number;
-  owner: string | null;
-  /** Overlay address, assigned on first approval. */
-  address: string | null;
-  /** Where peers reach the device, as its agent last reported. */
-  endpoint: string | null;
-  last_seen: string | null;
-};
-type Member = { id: string; name: string; state: Status };
-type Group = {
-  id: string;
-  name: string;
-  description: string;
-  created_by: string;
-  created_at: string;
-  members: Member[];
-};
-type Rule = {
-  id: string;
-  protocol: "tcp" | "udp" | "icmp" | "all";
-  /** Canonical list such as "22,443,8000-8100"; empty means every port. */
-  ports: string;
-  description: string;
-  created_by: string;
-  created_at: string;
-  source: { id: string; name: string };
-  destination: { id: string; name: string };
-};
-/** A device returned together with a newly issued enrollment key. */
-type Issued = Device & { enrollment_key?: string; expires_at?: string };
-type Account = {
-  id: string;
-  username: string;
-  role: Role;
-  disabled: boolean;
-  created_at: string;
-};
-/** One audit-log entry: a device decision or change, or an administrative event. */
-type Entry =
-  | {
-      kind: "device";
-      id: string;
-      name: string;
-      state: Status;
-      prior_state: Status | null;
-      actor: string;
-      occurred_at: string;
-      reason: string;
-    }
-  | {
-      kind: "admin";
-      id: string;
-      action: string;
-      subject: string;
-      detail: string;
-      actor: string;
-      occurred_at: string;
-    };
+// Charts load with the Overview page, not with the rest of the console.
+const Overview = lazyRouteComponent(() => import("./overview"), "Overview");
+
 const actionLabels: Record<string, string> = {
   "user.created": "Account created",
   "user.disabled": "Account disabled",
@@ -173,40 +132,7 @@ const noDevices: Device[] = [];
 const noAccounts: Account[] = [];
 const noGroups: Group[] = [];
 const noRules: Rule[] = [];
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchInterval: 15000 } },
-});
-let secret = "";
-// Set while signed in. Called when the server rejects the session mid-way.
-let onUnauthorized: (() => void) | null = null;
-class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-async function api<T>(
-  path: string,
-  data?: object,
-  method?: "DELETE",
-): Promise<T> {
-  const r = await fetch("/api/" + path, {
-    method: method ?? (data ? "POST" : "GET"),
-    headers: {
-      ...(secret ? { Authorization: "Bearer " + secret } : {}),
-      ...(data ? { "Content-Type": "application/json" } : {}),
-    },
-    body: data ? JSON.stringify(data) : undefined,
-  });
-  if (!r.ok) {
-    const message = (await r.text()) || "Request failed.";
-    if (r.status === 401) onUnauthorized?.();
-    throw new ApiError(message, r.status);
-  }
-  return r.status === 204 ? (undefined as T) : r.json();
-}
+const noEntries: Entry[] = [];
 function generatePassword() {
   const bytes = crypto.getRandomValues(new Uint8Array(18));
   return btoa(String.fromCharCode(...bytes))
@@ -309,15 +235,15 @@ function Shell() {
   const [expired, setExpired] = useState(false);
   useEffect(() => {
     if (!session) return;
-    onUnauthorized = () => {
-      onUnauthorized = null;
-      secret = "";
+    setOnUnauthorized(() => {
+      setOnUnauthorized(null);
+      setSessionToken("");
       queryClient.clear();
       setExpired(true);
       setSession(null);
-    };
+    });
     return () => {
-      onUnauthorized = null;
+      setOnUnauthorized(null);
     };
   }, [session]);
   if (!session)
@@ -325,9 +251,11 @@ function Shell() {
       <SignIn
         expired={expired}
         onSignedIn={(s) => {
-          secret = s.token;
+          setSessionToken(s.token);
           setExpired(false);
           setSession(s);
+          // Route loaders skipped their prefetch while signed out; run them now.
+          void router.invalidate();
         }}
       />
     );
@@ -345,6 +273,9 @@ function Shell() {
             </Link>
             {admin && (
               <>
+                <Link to="/overview">
+                  <LayoutDashboard size={16} /> Overview
+                </Link>
                 <Link to="/access">
                   <Network size={16} /> Access
                 </Link>
@@ -371,9 +302,9 @@ function Shell() {
               aria-label="Sign out"
               className="text-arc-frost hover:bg-arc-steel hover:text-arc-white"
               onClick={async () => {
-                onUnauthorized = null;
+                setOnUnauthorized(null);
                 await api("logout", {}).catch(() => undefined);
-                secret = "";
+                setSessionToken("");
                 queryClient.clear();
                 location.reload();
               }}
@@ -588,11 +519,8 @@ function Groups({
   device: Device;
   onChanged: () => Promise<void>;
 }) {
-  const groups = useQuery({
-    queryKey: ["groups"],
-    queryFn: () => api<Group[]>("groups"),
-    refetchOnMount: "always",
-  });
+  // Always fetch when the dialog opens, so groups created elsewhere can be chosen.
+  const groups = useQuery({ ...groupsQuery, refetchOnMount: "always" });
   const [choice, setChoice] = useState("");
   const add = useMutation({
     mutationFn: (group: string) =>
@@ -745,6 +673,9 @@ function Review({
       >
         <div>
           <Badge status={device.state} />
+          <span className="ml-3 text-xs text-muted-foreground">
+            Revision {device.revision}
+          </span>
           {device.public_key ? (
             <p className="mt-3 font-mono text-xs break-all">
               {device.public_key}
@@ -848,23 +779,22 @@ function Review({
     </Dialog>
   );
 }
+const deviceHelper = columnHelper<Device>();
 function Devices() {
-  const {
-    data = noDevices,
-    isPending,
-    error,
-  } = useQuery({
-    queryKey: ["devices"],
-    queryFn: () => api<Device[]>("devices"),
-  });
+  const { data = noDevices, isPending, error } = useQuery(devicesQuery);
+  // Search, status filter and sort live in the URL, so a view can be bookmarked,
+  // shared and restored with the back button.
+  const search = homeRoute.useSearch();
+  const navigate = homeRoute.useNavigate();
+  const setSearch = (next: Partial<DeviceSearch>) =>
+    navigate({ search: (prev) => ({ ...prev, ...next }), replace: true });
+  const q = search.q ?? "";
+  const filter = search.status;
   const [reviewing, setReviewing] = useState<Device | null>(null);
   const [adding, setAdding] = useState(false);
-  const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<Status | "all">("all");
-  const columns = useMemo<ColumnDef<Device>[]>(
+  const columns = useMemo<Columns<Device>>(
     () => [
-      {
-        accessorKey: "name",
+      deviceHelper.accessor("name", {
         header: "Device",
         cell: ({ row }) => (
           <span className="flex gap-2 items-center font-bold">
@@ -872,15 +802,17 @@ function Devices() {
             {row.original.name}
           </span>
         ),
-      },
-      {
-        accessorKey: "state",
+      }),
+      deviceHelper.accessor("state", {
         header: "Status",
+        // Lifecycle order, not alphabetical.
+        sortFn: (a, b) =>
+          states.indexOf(a.original.state) - states.indexOf(b.original.state),
         cell: ({ row }) => <Badge status={row.original.state} />,
-      },
-      {
-        accessorKey: "public_key",
+      }),
+      deviceHelper.accessor("public_key", {
         header: "Public key",
+        enableSorting: false,
         cell: ({ row }) => {
           const key = row.original.public_key;
           return key ? (
@@ -893,28 +825,34 @@ function Devices() {
             </span>
           );
         },
-      },
-      {
-        accessorKey: "owner",
+      }),
+      deviceHelper.accessor((d) => d.owner ?? "", {
+        id: "owner",
         header: "Enrolled by",
         cell: ({ row }) => (
           <span className="text-muted-foreground">
             {row.original.owner ?? "—"}
           </span>
         ),
-      },
-      {
-        accessorKey: "address",
+      }),
+      deviceHelper.accessor((d) => d.address ?? "", {
+        id: "address",
         header: "Address",
+        sortFn: (a, b) =>
+          addressOrder(a.original.address) - addressOrder(b.original.address),
         cell: ({ row }) =>
           row.original.address ? (
             <code className="text-xs">{row.original.address}</code>
           ) : (
             <span className="text-muted-foreground">—</span>
           ),
-      },
-      { accessorKey: "revision", header: "Revision" },
-      {
+      }),
+      deviceHelper.accessor((d) => d.last_seen ?? "", {
+        id: "last_seen",
+        header: "Last seen",
+        cell: ({ row }) => <LastSeen at={row.original.last_seen} />,
+      }),
+      deviceHelper.display({
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
         cell: ({ row }) =>
@@ -929,7 +867,7 @@ function Devices() {
               Review <ArrowRight />
             </Button>
           ),
-      },
+      }),
     ],
     [],
   );
@@ -937,21 +875,12 @@ function Devices() {
     () =>
       data.filter(
         (d) =>
-          (filter === "all" || d.state === filter) &&
+          (!filter || d.state === filter) &&
           (d.name.includes(q.toLowerCase()) ||
             (d.public_key ?? "").includes(q)),
       ),
     [data, filter, q],
   );
-  const table = useReactTable({
-    autoResetPageIndex: false,
-    // Key rows by device, not position: the list re-sorts as devices change, and
-    // index keys would let a click land on whichever device moved into that row.
-    getRowId: (d) => d.id,
-    data: rows,
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
   return (
     <>
       <div className="flex flex-wrap justify-between items-center gap-4">
@@ -974,7 +903,9 @@ function Devices() {
             <button
               key={s}
               aria-pressed={filter === s}
-              onClick={() => setFilter(filter === s ? "all" : s)}
+              onClick={() =>
+                setSearch({ status: filter === s ? undefined : s })
+              }
               className="flex items-center gap-3 p-4 border border-border bg-card rounded-lg cursor-pointer hover:border-arc-slate aria-pressed:border-arc-rust aria-pressed:ring-1 aria-pressed:ring-arc-rust"
             >
               <span className={"p-2 rounded-lg max-lg:hidden " + colors[s]}>
@@ -1003,58 +934,47 @@ function Devices() {
               aria-label="Search devices"
               type="search"
               value={q}
-              onChange={(e) => setQ(e.target.value)}
+              onChange={(e) => setSearch({ q: e.target.value || undefined })}
               className="pl-9 w-full sm:w-72"
               placeholder="Search by name or public key"
             />
           </div>
-          {filter !== "all" && (
-            <Button size="sm" variant="ghost" onClick={() => setFilter("all")}>
+          {filter && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSearch({ status: undefined })}
+            >
               Clear status <X />
             </Button>
           )}
           <span className="ml-auto text-muted-foreground text-sm">
-            {table.getRowModel().rows.length} of {data.length} devices
+            {rows.length} of {data.length} devices
           </span>
         </div>
-        {/* relative: keeps the sr-only header inside the scroll area on narrow screens. */}
-        <div className="relative overflow-auto">
-          <table>
-            <thead>
-              {table.getHeaderGroups().map((g) => (
-                <tr key={g.id}>
-                  {g.headers.map((h) => (
-                    <th key={h.id}>
-                      {flexRender(h.column.columnDef.header, h.getContext())}
-                    </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {table.getRowModel().rows.map((row) => (
-                <tr key={row.id}>
-                  {row.getVisibleCells().map((c) => (
-                    <td key={c.id}>
-                      {flexRender(c.column.columnDef.cell, c.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {(!table.getRowModel().rows.length || error) && (
-          <div className="text-center p-12 text-muted-foreground text-sm">
-            <KeyRound className="mx-auto mb-3 text-muted-foreground" />
-            {error?.message ??
-              (isPending
-                ? "Loading devices…"
-                : data.length
-                  ? "No matches. Try clearing your filters."
-                  : "Add a device to issue its enrollment key.")}
-          </div>
-        )}
+        <DataTable
+          label="Devices"
+          data={rows}
+          columns={columns}
+          sorting={sortingFromParam(search.sort)}
+          onSortingChange={(updater) => {
+            const current = sortingFromParam(search.sort);
+            const next =
+              typeof updater === "function" ? updater(current) : updater;
+            setSearch({ sort: sortingToParam(next) });
+          }}
+          empty={
+            <div className="text-center p-12 text-muted-foreground text-sm">
+              <KeyRound className="mx-auto mb-3 text-muted-foreground" />
+              {error?.message ??
+                (isPending
+                  ? "Loading devices…"
+                  : data.length
+                    ? "No matches. Try clearing your filters."
+                    : "Add a device to issue its enrollment key.")}
+            </div>
+          }
+        />
       </Panel>
       {adding && <AddDevice close={() => setAdding(false)} />}
       {reviewing && (
@@ -1063,17 +983,37 @@ function Devices() {
     </>
   );
 }
+/** Sort key for 100.96.0.10 after 100.96.0.9; devices without an address last. */
+function addressOrder(address: string | null) {
+  if (!address) return Number.MAX_SAFE_INTEGER;
+  return address.split(".").reduce((n, part) => n * 256 + Number(part), 0);
+}
+/** "3 min ago", with the exact local time on hover. */
+function LastSeen({ at }: { at: string | null }) {
+  if (!at) return <span className="text-muted-foreground">Never</span>;
+  const seconds = Math.max(0, (Date.now() - new Date(at).getTime()) / 1000);
+  const text =
+    seconds < 60
+      ? "Just now"
+      : seconds < 3600
+        ? `${Math.floor(seconds / 60)} min ago`
+        : seconds < 86400
+          ? `${Math.floor(seconds / 3600)} h ago`
+          : new Date(at).toLocaleDateString();
+  return (
+    <time
+      dateTime={at}
+      title={new Date(at).toLocaleString()}
+      className="text-muted-foreground whitespace-nowrap"
+    >
+      {text}
+    </time>
+  );
+}
 /** Home page for accounts with the user role: devices they enrolled from the agent. */
 function MyDevices() {
   const me = useUser();
-  const {
-    data = noDevices,
-    error,
-    isPending,
-  } = useQuery({
-    queryKey: ["my-devices"],
-    queryFn: () => api<Device[]>("me/devices"),
-  });
+  const { data = noDevices, error, isPending } = useQuery(myDevicesQuery);
   return (
     <>
       <h1>My devices</h1>
@@ -1121,11 +1061,14 @@ function AdminOnly({ children }: { children: ReactNode }) {
   );
 }
 function Audit() {
-  const {
-    data = [],
-    error,
-    isPending,
-  } = useQuery({ queryKey: ["audit"], queryFn: () => api<Entry[]>("audit") });
+  const { data = noEntries, error, isPending } = useQuery(auditQuery);
+  const { kind } = auditRoute.useSearch();
+  const shown = kind ? data.filter((e) => e.kind === kind) : data;
+  const filters = [
+    { kind: undefined, label: "Everything" },
+    { kind: "device", label: "Device changes" },
+    { kind: "admin", label: "Accounts, sign-ins and access" },
+  ] as const;
   return (
     <>
       <h1>Audit log</h1>
@@ -1133,18 +1076,35 @@ function Audit() {
         Latest 200 changes to devices, accounts, sign-ins, groups and rules, in
         local time.
       </p>
+      <div
+        role="group"
+        aria-label="Audit filter"
+        className="mt-5 flex flex-wrap gap-2"
+      >
+        {filters.map((f) => (
+          <Link
+            key={f.label}
+            from={auditRoute.fullPath}
+            search={{ kind: f.kind }}
+            activeOptions={{ exact: true, includeSearch: true }}
+            className="audit-filter"
+          >
+            {f.label}
+          </Link>
+        ))}
+      </div>
       <Panel>
         {error && (
           <p role="alert" className="p-6">
             {error.message}
           </p>
         )}
-        {!data.length && !error && (
+        {!shown.length && !error && (
           <p className="p-6">
             {isPending ? "Loading…" : "Nothing recorded yet."}
           </p>
         )}
-        {data.map((e) => (
+        {shown.map((e) => (
           <article
             key={e.id}
             className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-4 items-start"
@@ -1198,7 +1158,7 @@ function traffic(rule: Pick<Rule, "protocol" | "ports">) {
 function NewGroup() {
   const create = useMutation({
     mutationFn: (data: object) => api<Group>("groups", data),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["groups"] }),
+    onSuccess: () => queryClient.invalidateQueries(groupsQuery),
   });
   return (
     <form
@@ -1232,7 +1192,7 @@ function NewRule({ groups }: { groups: Group[] }) {
   const [protocol, setProtocol] = useState("tcp");
   const create = useMutation({
     mutationFn: (data: object) => api<Rule>("rules", data),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rules"] }),
+    onSuccess: () => queryClient.invalidateQueries(rulesQuery),
   });
   const ports = protocol === "tcp" || protocol === "udp";
   if (!groups.length)
@@ -1310,22 +1270,86 @@ function NewRule({ groups }: { groups: Group[] }) {
     </form>
   );
 }
+const ruleHelper = columnHelper<Rule>();
+/** Deleting a rule; its own mutation so each row shows its own pending state. */
+function DeleteRule({ rule }: { rule: Rule }) {
+  const remove = useMutation({
+    mutationFn: () => api("rules/" + rule.id, undefined, "DELETE"),
+    onSettled: () => queryClient.invalidateQueries(rulesQuery),
+  });
+  return (
+    <div className="flex justify-end items-center gap-2">
+      {remove.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {remove.error.message}
+        </span>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={`Delete rule ${rule.source.name} to ${rule.destination.name} ${traffic(rule)}`}
+        disabled={remove.isPending}
+        onClick={() => remove.mutate()}
+      >
+        <Trash2 /> Delete
+      </Button>
+    </div>
+  );
+}
+const ruleColumns: Columns<Rule> = [
+  ruleHelper.accessor((r) => r.source.name, {
+    id: "source",
+    header: "From",
+    cell: (info) => <span className="font-bold">{info.getValue()}</span>,
+  }),
+  ruleHelper.accessor((r) => r.destination.name, {
+    id: "destination",
+    header: "To",
+    cell: (info) => (
+      <span className="font-bold whitespace-nowrap">
+        <ArrowRight
+          size={14}
+          className="inline mr-2 text-muted-foreground"
+          aria-hidden
+        />
+        {info.getValue()}
+      </span>
+    ),
+  }),
+  ruleHelper.accessor((r) => traffic(r), {
+    id: "traffic",
+    header: "Traffic",
+    cell: (info) => (
+      <span className="font-mono text-xs whitespace-nowrap">
+        {info.getValue()}
+      </span>
+    ),
+  }),
+  ruleHelper.accessor("description", {
+    header: "Description",
+    enableSorting: false,
+    cell: (info) => (
+      <span className="text-muted-foreground">{info.getValue()}</span>
+    ),
+  }),
+  ruleHelper.accessor("created_by", {
+    header: "Added by",
+    cell: (info) => (
+      <span className="text-muted-foreground">{info.getValue()}</span>
+    ),
+  }),
+  ruleHelper.display({
+    id: "actions",
+    header: () => <span className="sr-only">Actions</span>,
+    cell: ({ row }) => <DeleteRule rule={row.original} />,
+  }),
+];
 function Access() {
-  const groups = useQuery({
-    queryKey: ["groups"],
-    queryFn: () => api<Group[]>("groups"),
-  });
-  const rules = useQuery({
-    queryKey: ["rules"],
-    queryFn: () => api<Rule[]>("rules"),
-  });
+  const groups = useQuery(groupsQuery);
+  const rules = useQuery(rulesQuery);
   const deleteGroup = useMutation({
     mutationFn: (id: string) => api("groups/" + id, undefined, "DELETE"),
     onSettled: () => queryClient.invalidateQueries(),
-  });
-  const deleteRule = useMutation({
-    mutationFn: (id: string) => api("rules/" + id, undefined, "DELETE"),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["rules"] }),
   });
   const allGroups = groups.data ?? noGroups;
   const allRules = rules.data ?? noRules;
@@ -1343,68 +1367,23 @@ function Access() {
       <h2 className="mt-8 text-lg font-bold">Rules</h2>
       <Panel>
         <NewRule groups={allGroups} />
-        {(rules.error || deleteRule.error) && (
+        {rules.error && (
           <p role="alert" className="p-4 text-sm text-destructive">
-            {(rules.error ?? deleteRule.error)?.message}
+            {rules.error.message}
           </p>
         )}
-        {allRules.length ? (
-          <div className="relative overflow-auto">
-            <table>
-              <thead>
-                <tr>
-                  <th>From</th>
-                  <th>To</th>
-                  <th>Traffic</th>
-                  <th>Description</th>
-                  <th>Added by</th>
-                  <th>
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {allRules.map((r) => (
-                  <tr key={r.id}>
-                    <td className="font-bold">{r.source.name}</td>
-                    <td className="font-bold">
-                      <ArrowRight
-                        size={14}
-                        className="inline mr-2 text-muted-foreground"
-                        aria-hidden
-                      />
-                      {r.destination.name}
-                    </td>
-                    <td className="font-mono text-xs whitespace-nowrap">
-                      {traffic(r)}
-                    </td>
-                    <td className="text-muted-foreground">{r.description}</td>
-                    <td className="text-muted-foreground">{r.created_by}</td>
-                    <td>
-                      <div className="flex justify-end">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Delete rule ${r.source.name} to ${r.destination.name} ${traffic(r)}`}
-                          disabled={deleteRule.isPending}
-                          onClick={() => deleteRule.mutate(r.id)}
-                        >
-                          <Trash2 /> Delete
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="p-6 text-sm text-muted-foreground">
-            {rules.isPending
-              ? "Loading…"
-              : "No rules yet, so approved devices have no peers."}
-          </p>
-        )}
+        <DataTable
+          label="Rules"
+          data={allRules}
+          columns={ruleColumns}
+          empty={
+            <p className="p-6 text-sm text-muted-foreground">
+              {rules.isPending
+                ? "Loading…"
+                : "No rules yet, so approved devices have no peers."}
+            </p>
+          }
+        />
       </Panel>
 
       <h2 className="mt-8 text-lg font-bold">Groups</h2>
@@ -1662,7 +1641,7 @@ function AddUser({ close }: { close: () => void }) {
   const create = useMutation({
     mutationFn: (data: object) => api<Account>("users", data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["users"] });
+      queryClient.invalidateQueries(usersQuery);
       close();
     },
   });
@@ -1748,19 +1727,90 @@ function ResetPassword({
     </Dialog>
   );
 }
+const accountHelper = columnHelper<Account>();
+/** Enable or disable another account; its own mutation per row. */
+function ToggleAccount({ account }: { account: Account }) {
+  const toggle = useMutation({
+    mutationFn: () =>
+      api("users/" + account.id, { disabled: !account.disabled }),
+    onSettled: () => queryClient.invalidateQueries(usersQuery),
+  });
+  return (
+    <>
+      {toggle.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {toggle.error.message}
+        </span>
+      )}
+      <Button
+        size="sm"
+        variant={account.disabled ? "outline" : "ghost"}
+        disabled={toggle.isPending}
+        onClick={() => toggle.mutate()}
+      >
+        {account.disabled ? "Enable" : "Disable"}
+      </Button>
+    </>
+  );
+}
 function Users() {
   const me = useUser();
-  const {
-    data = noAccounts,
-    error,
-    isPending,
-  } = useQuery({ queryKey: ["users"], queryFn: () => api<Account[]>("users") });
+  const { data = noAccounts, error, isPending } = useQuery(usersQuery);
   const [adding, setAdding] = useState(false);
   const [resetting, setResetting] = useState<Account | null>(null);
-  const toggle = useMutation({
-    mutationFn: (a: Account) => api("users/" + a.id, { disabled: !a.disabled }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
-  });
+  const columns = useMemo<Columns<Account>>(
+    () => [
+      accountHelper.accessor("username", {
+        header: "Username",
+        cell: (info) => <span className="font-bold">{info.getValue()}</span>,
+      }),
+      accountHelper.accessor("role", {
+        header: "Role",
+        cell: (info) => <span className="capitalize">{info.getValue()}</span>,
+      }),
+      accountHelper.accessor("disabled", {
+        header: "Status",
+        cell: (info) =>
+          info.getValue() ? (
+            <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-revoked-bg) text-(--state-revoked)">
+              Disabled
+            </span>
+          ) : (
+            <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-approved-bg) text-(--state-approved)">
+              Active
+            </span>
+          ),
+      }),
+      accountHelper.accessor("created_at", {
+        header: "Created",
+        sortFn: "datetime",
+        cell: (info) => (
+          <span className="text-muted-foreground">
+            {new Date(info.getValue()).toLocaleDateString()}
+          </span>
+        ),
+      }),
+      accountHelper.display({
+        id: "actions",
+        header: () => <span className="sr-only">Actions</span>,
+        cell: ({ row }) => (
+          <div className="flex justify-end items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setResetting(row.original)}
+            >
+              Reset password
+            </Button>
+            {row.original.username !== me.username && (
+              <ToggleAccount account={row.original} />
+            )}
+          </div>
+        ),
+      }),
+    ],
+    [me.username],
+  );
   return (
     <>
       <div className="flex flex-wrap justify-between items-center gap-4">
@@ -1777,70 +1827,17 @@ function Users() {
         </Button>
       </div>
       <Panel>
-        {(error || toggle.error) && (
+        {error && (
           <p role="alert" className="p-4 text-sm text-destructive">
-            {(error ?? toggle.error)?.message}
+            {error.message}
           </p>
         )}
-        {isPending && <p className="p-6">Loading…</p>}
-        <div className="relative overflow-auto">
-          <table>
-            <thead>
-              <tr>
-                <th>Username</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Created</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.map((a) => (
-                <tr key={a.id}>
-                  <td className="font-bold">{a.username}</td>
-                  <td className="capitalize">{a.role}</td>
-                  <td>
-                    {a.disabled ? (
-                      <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-revoked-bg) text-(--state-revoked)">
-                        Disabled
-                      </span>
-                    ) : (
-                      <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-approved-bg) text-(--state-approved)">
-                        Active
-                      </span>
-                    )}
-                  </td>
-                  <td className="text-muted-foreground">
-                    {new Date(a.created_at).toLocaleDateString()}
-                  </td>
-                  <td>
-                    <div className="flex justify-end gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setResetting(a)}
-                      >
-                        Reset password
-                      </Button>
-                      {a.username !== me.username && (
-                        <Button
-                          size="sm"
-                          variant={a.disabled ? "outline" : "ghost"}
-                          disabled={toggle.isPending}
-                          onClick={() => toggle.mutate(a)}
-                        >
-                          {a.disabled ? "Enable" : "Disable"}
-                        </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          label="Users"
+          data={data}
+          columns={columns}
+          empty={isPending && <p className="p-6">Loading…</p>}
+        />
       </Panel>
       {adding && <AddUser close={() => setAdding(false)} />}
       {resetting && (
@@ -1849,48 +1846,154 @@ function Users() {
     </>
   );
 }
-const root = createRootRoute({ component: Shell });
-const router = createRouter({
-  routeTree: root.addChildren([
-    createRoute({ getParentRoute: () => root, path: "/", component: Home }),
-    createRoute({
-      getParentRoute: () => root,
-      path: "/access",
-      component: () => (
-        <AdminOnly>
-          <Access />
-        </AdminOnly>
-      ),
-    }),
-    createRoute({
-      getParentRoute: () => root,
-      path: "/audit",
-      component: () => (
-        <AdminOnly>
-          <Audit />
-        </AdminOnly>
-      ),
-    }),
-    createRoute({
-      getParentRoute: () => root,
-      path: "/users",
-      component: () => (
-        <AdminOnly>
-          <Users />
-        </AdminOnly>
-      ),
-    }),
-    createRoute({
-      getParentRoute: () => root,
-      path: "/changelog",
-      component: () => (
-        <AdminOnly>
-          <Changelog />
-        </AdminOnly>
-      ),
-    }),
-  ]),
+/** Router context: route loaders prefetch through the shared query client. */
+type RouterContext = { queryClient: QueryClient };
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  component: Shell,
+  notFoundComponent: () => (
+    <div className="space-y-3">
+      <h1>Page not found</h1>
+      <p className="text-sm text-muted-foreground">
+        There is nothing at {location.pathname}.
+      </p>
+      <Link to="/" className="font-bold">
+        Back to devices
+      </Link>
+    </div>
+  ),
+  errorComponent: ({ error, reset }) => (
+    <div className="space-y-3">
+      <h1>Something went wrong</h1>
+      <Alert>{error instanceof Error ? error.message : String(error)}</Alert>
+      <Button variant="outline" onClick={reset}>
+        Try again
+      </Button>
+    </div>
+  ),
 });
+/**
+ * Warm the cache for a page while its link is hovered or the route is entering.
+ * Signed out, there is nothing to fetch: the sign-in form shows instead, and
+ * signing in invalidates the router so these run again. Prefetching never
+ * throws, so a failed request surfaces in the page's own error state.
+ */
+function whenSignedIn(load: () => Promise<unknown>) {
+  return hasSession() ? load() : undefined;
+}
+type DeviceSearch = { q?: string; status?: Status; sort?: string };
+const deviceSortable = new Set([
+  "name",
+  "state",
+  "owner",
+  "address",
+  "last_seen",
+]);
+const homeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  validateSearch: (search: Record<string, unknown>): DeviceSearch => {
+    const sort = typeof search.sort === "string" ? search.sort : undefined;
+    return {
+      q: typeof search.q === "string" && search.q ? search.q : undefined,
+      status: states.find((s) => s === search.status),
+      sort:
+        sort && deviceSortable.has(sort.replace(/^-/, "")) ? sort : undefined,
+    };
+  },
+  loader: ({ context: { queryClient } }) =>
+    whenSignedIn(() => queryClient.prefetchQuery(devicesQuery)),
+  component: Home,
+});
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/overview",
+  loader: ({ context: { queryClient } }) =>
+    whenSignedIn(() =>
+      Promise.all([
+        queryClient.prefetchQuery(statsQuery),
+        queryClient.prefetchQuery(devicesQuery),
+      ]),
+    ),
+  component: () => (
+    <AdminOnly>
+      <Overview />
+    </AdminOnly>
+  ),
+});
+const accessRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/access",
+  loader: ({ context: { queryClient } }) =>
+    whenSignedIn(() =>
+      Promise.all([
+        queryClient.prefetchQuery(groupsQuery),
+        queryClient.prefetchQuery(rulesQuery),
+      ]),
+    ),
+  component: () => (
+    <AdminOnly>
+      <Access />
+    </AdminOnly>
+  ),
+});
+type AuditSearch = { kind?: "device" | "admin" };
+const auditRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/audit",
+  validateSearch: (search: Record<string, unknown>): AuditSearch => ({
+    kind:
+      search.kind === "device" || search.kind === "admin"
+        ? search.kind
+        : undefined,
+  }),
+  loader: ({ context: { queryClient } }) =>
+    whenSignedIn(() => queryClient.prefetchQuery(auditQuery)),
+  component: () => (
+    <AdminOnly>
+      <Audit />
+    </AdminOnly>
+  ),
+});
+const usersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/users",
+  loader: ({ context: { queryClient } }) =>
+    whenSignedIn(() => queryClient.prefetchQuery(usersQuery)),
+  component: () => (
+    <AdminOnly>
+      <Users />
+    </AdminOnly>
+  ),
+});
+const changelogRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/changelog",
+  component: () => (
+    <AdminOnly>
+      <Changelog />
+    </AdminOnly>
+  ),
+});
+const router = createRouter({
+  routeTree: rootRoute.addChildren([
+    homeRoute,
+    overviewRoute,
+    accessRoute,
+    auditRoute,
+    usersRoute,
+    changelogRoute,
+  ]),
+  context: { queryClient },
+  // Hovering or focusing a nav link prefetches that page's data.
+  defaultPreload: "intent",
+  // Query owns caching; let every preload reach it.
+  defaultPreloadStaleTime: 0,
+});
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
 createRoot(document.getElementById("root")!).render(
   <ThemeProvider defaultTheme="dark">
     <QueryClientProvider client={queryClient}>

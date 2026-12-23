@@ -123,6 +123,43 @@ with sync_playwright() as p:
     tab.get_by_text(f"{clients} → {web}").first.wait_for()
     tab.get_by_text("Rule added").first.wait_for()
     tab.get_by_text("Signed in").first.wait_for()
+    # The audit filter is a URL search param.
+    tab.get_by_role("group", name="Audit filter").get_by_role("link", name="Device changes").click()
+    tab.wait_for_url(re.compile(r"/audit\?kind=device$"))
+    tab.get_by_text("Added to group " + web).first.wait_for()
+    assert tab.get_by_text("Rule added").count() == 0
+    tab.get_by_role("link", name="Everything").click()
+    tab.wait_for_url(re.compile(r"/audit$"))
+    tab.get_by_text("Rule added").first.wait_for()
+
+    # Device table sorting is a URL search param too, and marks the sorted column.
+    tab.get_by_role("link", name="Devices").click()
+    tab.get_by_role("button", name="Device", exact=True).click()
+    tab.wait_for_url(re.compile(r"\?sort=name$"))
+    assert tab.get_by_role("columnheader", name="Device").get_attribute("aria-sort") == "ascending"
+    device_names = lambda: tab.get_by_role("table", name="Devices").locator("tbody tr td:first-child").all_inner_texts()
+    ascending = device_names()
+    tab.get_by_role("button", name="Device", exact=True).click()
+    tab.wait_for_url(re.compile(r"\?sort=-name$"))
+    # Natural order (lab-9 before lab-10), so compare with the ascending view, not Python's sort.
+    assert device_names() == ascending[::-1], (ascending, device_names())
+    tab.get_by_role("button", name="quarantined").click()
+    tab.wait_for_url(re.compile(r"status=quarantined"))
+    row_of(name).wait_for()
+
+    # Overview charts render from /api/stats and the device list, with exact values alongside.
+    tab.get_by_role("link", name="Overview").click()
+    for chart in ("Audit events per day by kind", "Devices by status", "Agents by check-in freshness"):
+        tab.get_by_role("img", name=chart).wait_for()
+    assert tab.locator(".ts-chart-host svg rect, .ts-chart-host svg path").count() > 0
+    status_card = tab.locator("section").filter(has=tab.get_by_role("heading", name="Devices by status"))
+    status_card.get_by_text("Show values").click()
+    counts = status_card.get_by_role("table", name="Devices by status")
+    assert int(counts.get_by_role("row").filter(has_text="quarantined").locator("td").nth(1).inner_text()) >= 1
+    activity_card = tab.locator("section").filter(has=tab.get_by_role("heading", name="Audit activity"))
+    activity_card.get_by_text("Show values").click()
+    today = activity_card.get_by_role("table", name="Audit events per day").locator("tbody tr").last
+    assert int(today.locator("td").nth(4).inner_text()) >= 1, "today's sign-ins"
 
     # Administrators create accounts for the console and the agent.
     member, member_password = "qa-" + secrets.token_hex(3), secrets.token_urlsafe(16)
@@ -142,6 +179,9 @@ with sync_playwright() as p:
     tab.get_by_label("Search devices").fill(name)
     tab.get_by_text(name, exact=True).wait_for()
     assert tab.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    tab.get_by_role("link", name="Overview").click()
+    tab.get_by_role("img", name="Audit events per day by kind").wait_for()
+    assert tab.evaluate("document.documentElement.scrollWidth<=innerWidth"), "overview on a phone"
     tab.set_viewport_size({"width": 1280, "height": 800})
 
     # The change log page shows each component's version from comparison.md.
@@ -209,5 +249,5 @@ with sync_playwright() as p:
 
     assert not errors, errors
     browser.close()
-    print("PASS: password sign-in, enrollment key, review, stale review, audit, groups and rules, change log, theme, users, "
+    print("PASS: password sign-in, enrollment key, review, stale review, audit and its filter, groups and rules, sorting, overview charts, change log, theme, users, "
           "mobile layout, session expiry and user-role view")

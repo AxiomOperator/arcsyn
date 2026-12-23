@@ -13,7 +13,7 @@ The first release target is one organization per deployment, Windows endpoints, 
 | Rust, Axum, Tokio and SQLx | Enrollment, policy decisions, configuration versions, admin API | Reject changes if durable state is unavailable |
 | PostgreSQL 18 | Devices, roles, grants, addresses, routes, approvals, event history and outbox | Authoritative for access decisions. Back up and test restores |
 | React, Vite, TypeScript, Tailwind and shadcn/ui | Administrative workflows and accessible controls | Show stale revisions and require a fresh review |
-| TanStack Router, Query and Table | Navigation, server state and tables | Never infer a successful decision after a failed request |
+| TanStack Router, Query, Table and Charts | Navigation and URL state, server state, sortable tables and the Overview charts | Never infer a successful decision after a failed request |
 | Entra ID via OIDC | Human sign-in, app roles and identity lifecycle | Reject invalid sessions or tokens |
 | NATS JetStream | Versioned event delivery and controller notifications | Backlog remains in PostgreSQL during an outage |
 | Valkey | Ephemeral presence, response caches and rate-limit counters | No cached elevation. Fall back to durable data or deny |
@@ -24,7 +24,7 @@ Only the registry and its database are wired together today. Keep the Rust contr
 
 ## Current HTTP contract
 
-Registry operations require a bearer session token from POST /api/login. The console and the agent use the same accounts. Device and account administration need the admin role; the user role may enroll devices and list its own. Unknown paths under /api return 404 and never fall through to the UI. Unknown fields in mutation bodies are rejected. Every response carries a restrictive Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. A revision is per device. It does not establish ordering across devices.
+Registry operations require a bearer session token from POST /api/login. The console and the agent use the same accounts. Device and account administration need the admin role; the user role may enroll devices and list its own. Unknown paths under /api return 404 and never fall through to the UI. Unknown fields in mutation bodies are rejected. Every response carries a restrictive Content-Security-Policy (scripts, styles and fonts from the origin only; the one inline style allowed is a hashed attribute TanStack Charts sets on its `<svg>`), `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. A revision is per device. It does not establish ordering across devices.
 
 | Method and path | Request | Response |
 |---|---|---|
@@ -46,6 +46,7 @@ Registry operations require a bearer session token from POST /api/login. The con
 | GET, POST /api/rules | Admin. source_group, destination_group, protocol (tcp, udp, icmp, all), optional ports, description | Rules; 201 on create. Ports such as "22, 443, 8000-8100", only for TCP and UDP, stored sorted and merged. 409 for a duplicate |
 | DELETE /api/rules/{id} | Admin | 204, or 404 |
 | GET /api/audit | Admin | Latest 200 committed events, newest first. `kind: device` entries carry state and reason; `kind: admin` entries carry action, subject and detail |
+| GET /api/stats | Admin | `days` (14), `online_window_seconds`, `activity`: one entry per UTC day, oldest first, counting `device_changes`, `access_changes`, `account_changes`, `sign_ins` and `failed_sign_ins`; `agents`: `online`, `stale` and `never` among keyed, unrevoked devices |
 | GET, POST /api/users | Admin. username, password, role | Account list; 201 on create |
 | POST /api/users/{id} | Admin. disabled and/or password | Updated account. Ends its other sessions. 409 when disabling yourself |
 

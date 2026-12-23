@@ -18,6 +18,56 @@
   color-scheme: dark;
 }
 
+/* Chart paints (overview.tsx). Each holds at least 3:1 against its card: the
+   strong brand state colors on white, their light tints on steel. */
+:root {
+  --chart-enrolling: var(--arc-slate);
+  --chart-pending: var(--arc-amber);
+  --chart-approved: var(--arc-pine);
+  --chart-quarantined: var(--arc-plum);
+  --chart-revoked: var(--arc-red);
+  --chart-1: var(--arc-navy);
+  --chart-2: var(--arc-pine);
+  --chart-3: var(--arc-plum);
+  --chart-4: var(--arc-amber);
+  --chart-5: var(--arc-red);
+}
+.dark {
+  --chart-enrolling: var(--arc-frost);
+  --chart-pending: var(--arc-sand);
+  --chart-approved: var(--arc-mint);
+  --chart-quarantined: var(--arc-lilac);
+  --chart-revoked: var(--arc-blush);
+  --chart-1: var(--arc-frost);
+  --chart-2: var(--arc-mint);
+  --chart-3: var(--arc-lilac);
+  --chart-4: var(--arc-sand);
+  --chart-5: var(--arc-peach);
+}
+/* Audit log filter links: pills, with rust marking the current filter. */
+.audit-filter {
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  padding: 0.3rem 0.85rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--muted-foreground);
+  background: var(--card);
+  text-decoration: none;
+}
+.audit-filter:hover {
+  color: var(--foreground);
+}
+.audit-filter.active {
+  color: var(--foreground);
+  border-color: var(--arc-rust);
+  box-shadow: inset 0 0 0 1px var(--arc-rust);
+}
+/* Charts draw axes, labels and grid in currentColor. */
+.chart-card {
+  color: var(--card-foreground);
+}
+
 @layer base {
   body {
     margin: 0;

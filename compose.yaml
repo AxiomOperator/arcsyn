@@ -10,7 +10,8 @@ services:
       ARCSYN_CONFIG_TTL_SECONDS: ${ARCSYN_CONFIG_TTL_SECONDS:-300}
       DATABASE_URL: postgres://arcsyn:${PG_SECRET:?Run python3 lab.py first}@db:5432/arcsyn
     ports:
-      - "127.0.0.1:8080:8080"
+      # Loopback by default. ARCSYN_BIND=0.0.0.0 exposes plain HTTP to the network: trusted lab networks only.
+      - "${ARCSYN_BIND:-127.0.0.1}:8080:8080"
     depends_on:
       db:
         condition: service_healthy
