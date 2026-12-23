@@ -1115,6 +1115,13 @@ function Inline({ text }: { text: string }) {
 }
 function Changelog() {
   const versioned = changelog.filter((c) => c.version);
+  const [selected, setSelected] = useState(0);
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const select = (i: number, focus = false) => {
+    setSelected(i);
+    if (focus) tabs.current[i]?.focus();
+  };
+  const current = changelog[selected];
   return (
     <>
       <h1>Change log</h1>
@@ -1122,67 +1129,126 @@ function Changelog() {
         Each component is versioned independently as major.minor.bugfix. From
         comparison.md, as of this build.
       </p>
-      {changelog.length === 0 ? (
+      {!current ? (
         <Panel>
           <p className="p-6">This build has no change log.</p>
         </Panel>
       ) : (
         <>
           <div className="mt-6 grid gap-3 grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
-            {versioned.map((c) => (
-              <a
-                key={c.name}
-                href={"#" + c.name.toLowerCase()}
-                className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-teal-700"
-              >
-                <span className="text-sm text-slate-500">{c.name}</span>
-                <p className="text-2xl font-bold font-mono">{c.version}</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  <Inline text={c.covers ?? ""} />
-                </p>
-              </a>
-            ))}
+            {versioned.map((c) => {
+              const i = changelog.indexOf(c);
+              return (
+                <button
+                  key={c.name}
+                  type="button"
+                  aria-controls="changelog-panel"
+                  onClick={() => select(i)}
+                  className={
+                    "text-left bg-white border rounded-xl p-4 shadow-xs hover:border-teal-700 " +
+                    (i === selected
+                      ? "border-teal-700 ring-1 ring-teal-700"
+                      : "border-slate-200")
+                  }
+                >
+                  <span className="text-sm text-slate-500">{c.name}</span>
+                  <p className="text-2xl font-bold font-mono">{c.version}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    <Inline text={c.covers ?? ""} />
+                  </p>
+                </button>
+              );
+            })}
           </div>
-          {changelog.map((c) => (
-            <Panel key={c.name}>
-              <h2
-                id={c.name.toLowerCase()}
-                className="px-5 py-4 border-b border-slate-100 text-lg font-semibold flex items-baseline gap-3"
+          <div
+            role="tablist"
+            aria-label="Components"
+            className="mt-6 flex gap-1 overflow-x-auto border-b border-slate-200"
+            onKeyDown={(e) => {
+              const last = changelog.length - 1;
+              const next = {
+                ArrowRight: selected === last ? 0 : selected + 1,
+                ArrowLeft: selected === 0 ? last : selected - 1,
+                Home: 0,
+                End: last,
+              }[e.key];
+              if (next === undefined) return;
+              e.preventDefault();
+              select(next, true);
+            }}
+          >
+            {changelog.map((c, i) => (
+              <button
+                key={c.name}
+                ref={(el) => {
+                  tabs.current[i] = el;
+                }}
+                role="tab"
+                id={"changelog-tab-" + i}
+                aria-selected={i === selected}
+                aria-controls="changelog-panel"
+                tabIndex={i === selected ? 0 : -1}
+                onClick={() => select(i)}
+                className={
+                  "shrink-0 whitespace-nowrap px-4 py-2.5 -mb-px border-b-[3px] text-sm font-semibold " +
+                  (i === selected
+                    ? "border-teal-700 text-teal-800"
+                    : "border-transparent text-slate-500 hover:text-slate-800")
+                }
               >
                 {c.name}
                 {c.version && (
-                  <span className="text-sm font-mono text-slate-500">
+                  <span className="ml-1 font-mono text-xs font-normal">
+                    {" "}
                     {c.version}
                   </span>
                 )}
-              </h2>
-              {c.releases.map((r, i) => (
-                <article
-                  key={i}
-                  className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-x-5 gap-y-2"
-                >
-                  <div className="w-36 max-sm:w-full shrink-0 space-y-1">
-                    {r.version && (
-                      <p className="font-mono font-semibold">{r.version}</p>
-                    )}
-                    {r.breaking && (
-                      <span className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold bg-rose-100 text-rose-800">
-                        Breaking
-                      </span>
-                    )}
-                    <p className="text-xs text-slate-500">
-                      {r.date && <time dateTime={r.date}>{r.date}</time>}
-                      {r.date && r.commit && " · "}
-                      {r.commit && <code>{r.commit}</code>}
-                    </p>
-                  </div>
-                  <p className="min-w-0 flex-1 text-sm break-words">
-                    <Inline text={r.notes} />
+              </button>
+            ))}
+          </div>
+          <section
+            role="tabpanel"
+            id="changelog-panel"
+            aria-labelledby={"changelog-tab-" + selected}
+            className="mt-4 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden"
+          >
+            <h2 className="px-5 py-4 border-b border-slate-100 text-lg font-semibold flex items-baseline gap-3">
+              {current.name}
+              {current.version && (
+                <span className="text-sm font-mono text-slate-500">
+                  {current.version}
+                </span>
+              )}
+            </h2>
+            {current.releases.length === 0 && (
+              <p className="p-5 text-sm text-slate-500">No entries yet.</p>
+            )}
+            {current.releases.map((r, i) => (
+              <article
+                key={i}
+                className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-x-5 gap-y-2"
+              >
+                <div className="w-36 max-sm:w-full shrink-0 space-y-1">
+                  {r.version && (
+                    <p className="font-mono font-semibold">{r.version}</p>
+                  )}
+                  {r.breaking && (
+                    <span className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold bg-rose-100 text-rose-800">
+                      Breaking
+                    </span>
+                  )}
+                  <p className="text-xs text-slate-500">
+                    {r.date && <time dateTime={r.date}>{r.date}</time>}
+                    {r.date && r.commit && " · "}
+                    {r.commit && <code>{r.commit}</code>}
                   </p>
-                </article>
-              ))}
-            </Panel>
-          ))}
+                </div>
+                <p className="min-w-0 flex-1 text-sm break-words">
+                  <Inline text={r.notes} />
+                </p>
+              </article>
+            ))}
+          </section>
         </>
       )}
     </>

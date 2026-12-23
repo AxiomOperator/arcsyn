@@ -122,9 +122,23 @@ with sync_playwright() as p:
     versions = dict(re.findall(r"^\| (\w+) \| (\d+\.\d+\.\d+) \|", (Path(__file__).parent.parent / "comparison.md").read_text(encoding="utf-8"), re.M))
     assert {"Backend", "Frontend", "Agent", "Deployment"} <= versions.keys(), versions
     tab.get_by_role("link", name="Change log").click()
+    # One tab per component; only the selected one's history is shown.
     for component, version in versions.items():
-        tab.get_by_role("heading", name=f"{component} {version}").wait_for()
-    tab.get_by_text("Breaking").first.wait_for()
+        tab.get_by_role("tab", name=f"{component} {version}").click()
+        panel = tab.get_by_role("tabpanel")
+        panel.get_by_role("heading", name=f"{component} {version}").wait_for()
+        assert panel.get_by_role("heading").count() == 1
+    tab.get_by_role("tab", name="Project").click()
+    tab.get_by_role("tabpanel").get_by_role("heading", name="Project").wait_for()
+    # Arrow keys move between tabs.
+    tab.keyboard.press("Home")
+    assert tab.get_by_role("tab", selected=True).inner_text().startswith("Backend")
+    tab.keyboard.press("ArrowRight")
+    assert tab.get_by_role("tab", selected=True).inner_text().startswith("Frontend")
+    # A version card opens its component's tab.
+    tab.get_by_role("button", name=f"Agent {versions['Agent']}").click()
+    assert tab.get_by_role("tab", selected=True).inner_text().startswith("Agent")
+    tab.get_by_role("tabpanel").get_by_text("Breaking").first.wait_for()
 
     # A session rejected mid-way returns to the sign-in screen.
     tab.route("**/api/devices", lambda route: route.fulfill(status=401, body="Sign in to continue."))
