@@ -122,6 +122,8 @@ with sync_playwright() as p:
     versions = dict(re.findall(r"^\| (\w+) \| (\d+\.\d+\.\d+) \|", (Path(__file__).parent.parent / "comparison.md").read_text(encoding="utf-8"), re.M))
     assert {"Backend", "Frontend", "Agent", "Deployment"} <= versions.keys(), versions
     tab.get_by_role("link", name="Change log").click()
+    # The tab bar scrolls sideways on phones but never vertically (no stray scrollbar).
+    assert tab.get_by_role("tablist").evaluate("e => e.scrollHeight <= e.clientHeight")
     # One tab per component; only the selected one's history is shown.
     for component, version in versions.items():
         tab.get_by_role("tab", name=f"{component} {version}").click()
@@ -140,12 +142,29 @@ with sync_playwright() as p:
     assert tab.get_by_role("tab", selected=True).inner_text().startswith("Agent")
     tab.get_by_role("tabpanel").get_by_text("Breaking").first.wait_for()
 
+    # Dark is the default theme; the theme menu switches it and the choice persists.
+    html_class = lambda page: page.evaluate("document.documentElement.className")
+    assert html_class(tab) == "dark", html_class(tab)
+    def choose_theme(name):
+        tab.get_by_role("button", name="Theme").click()
+        tab.get_by_role("menuitemradio", name=name).click()
+    choose_theme("Light")
+    assert html_class(tab) == "light", html_class(tab)
+    # theme.js applies the stored choice before the app script runs; checked after a reload below.
+    page = urllib.request.urlopen(server).read().decode()
+    assert page.index('src="/theme.js"') < page.index('type="module"'), "theme.js must load first"
+
     # A session rejected mid-way returns to the sign-in screen.
     tab.route("**/api/devices", lambda route: route.fulfill(status=401, body="Sign in to continue."))
     tab.get_by_role("link", name="Audit log").click()
     tab.get_by_role("link", name="Devices").click()
     tab.get_by_text("Your session ended. Sign in again.").wait_for()
     tab.unroute("**/api/devices")
+    tab.reload()
+    tab.get_by_role("button", name="Sign in").wait_for()
+    assert html_class(tab) == "light", "the theme choice survives a page load"
+    choose_theme("Dark")
+    assert html_class(tab) == "dark", html_class(tab)
 
     # A user-role account sees only its own devices and the agent command.
     sign_in(tab, member, member_password)
@@ -164,5 +183,5 @@ with sync_playwright() as p:
 
     assert not errors, errors
     browser.close()
-    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, change log, users, "
+    print("PASS: password sign-in, enrollment key, review, stale review, audit, peering, change log, theme, users, "
           "mobile layout, session expiry and user-role view")

@@ -1,0 +1,80 @@
+/* Import after your default theme. Keep the sibling Fonts folder for local fonts. */
+@font-face {font-family: "Space Grotesk"; font-style: normal; font-weight: 700; font-display: swap; src: url("../Fonts/space-grotesk/SpaceGrotesk_700Bold.ttf") format("truetype");}
+@font-face {font-family: "Space Grotesk"; font-style: normal; font-weight: 400; font-display: swap; src: url("../Fonts/space-grotesk/SpaceGrotesk_400Regular.ttf") format("truetype");}
+@font-face {font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url("../Fonts/inter/Inter_400Regular.ttf") format("truetype");}
+@font-face {font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url("../Fonts/inter/Inter_700Bold.ttf") format("truetype");}
+@font-face {font-family: "DM Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../Fonts/dm-mono/DMMono_400Regular.ttf") format("truetype");}
+:root {
+  --radius: 0.5rem;
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+  --arc-navy: #102337;
+  --arc-rust: #ED5928;
+  --arc-oxide: #B63E16;
+  --arc-slate: #506478;
+  --arc-mist: #F1F5F8;
+  --arc-white: #FFFFFF;
+  --arc-steel: #1C354D;
+  --arc-line: #CED9E2;
+  --arc-frost: #BDCDDB;
+  --arc-peach: #FF9874;
+  --arc-pine: #12654D;
+  --arc-mint: #DDF4EB;
+  --arc-amber: #805000;
+  --arc-sand: #FFF1D4;
+  --arc-plum: #684299;
+  --arc-lilac: #F0E9FC;
+  --arc-red: #A72539;
+  --arc-blush: #FFE8EB;
+  --state-pending: var(--arc-amber);
+  --state-pending-bg: var(--arc-sand);
+  --state-approved: var(--arc-pine);
+  --state-approved-bg: var(--arc-mint);
+  --state-quarantined: var(--arc-plum);
+  --state-quarantined-bg: var(--arc-lilac);
+  --state-revoked: var(--arc-red);
+  --state-revoked-bg: var(--arc-blush);
+  --background: var(--arc-white);
+  --foreground: var(--arc-navy);
+  --card: var(--arc-white);
+  --card-foreground: var(--arc-navy);
+  --popover: var(--arc-white);
+  --popover-foreground: var(--arc-navy);
+  --primary: var(--arc-navy);
+  --primary-foreground: var(--arc-white);
+  --secondary: var(--arc-mist);
+  --secondary-foreground: var(--arc-navy);
+  --muted: var(--arc-mist);
+  --muted-foreground: var(--arc-slate);
+  --accent: var(--arc-mist);
+  --accent-foreground: var(--arc-oxide);
+  --destructive: var(--arc-red);
+  --destructive-foreground: var(--arc-white);
+  --border: var(--arc-line);
+  --input: var(--arc-slate);
+  --ring: var(--arc-oxide);
+  --link: var(--arc-oxide);
+}
+.dark, [data-theme="dark"] {
+  --background: var(--arc-navy);
+  --foreground: var(--arc-white);
+  --card: var(--arc-steel);
+  --card-foreground: var(--arc-white);
+  --popover: var(--arc-steel);
+  --popover-foreground: var(--arc-white);
+  --primary: var(--arc-rust);
+  --primary-foreground: var(--arc-navy);
+  --secondary: var(--arc-steel);
+  --secondary-foreground: var(--arc-white);
+  --muted: var(--arc-steel);
+  --muted-foreground: var(--arc-frost);
+  --accent: var(--arc-steel);
+  --accent-foreground: var(--arc-peach);
+  --destructive: var(--arc-blush);
+  --destructive-foreground: var(--arc-red);
+  --border: var(--arc-slate);
+  --input: var(--arc-frost);
+  --ring: var(--arc-peach);
+  --link: var(--arc-peach);
+}

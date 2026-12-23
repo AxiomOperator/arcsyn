@@ -29,7 +29,6 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import {
-  Network,
   Monitor,
   History,
   LogOut,
@@ -49,8 +48,12 @@ import {
   ScrollText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ThemeProvider, useTheme } from "@/components/theme-provider";
+import { ModeToggle } from "@/components/mode-toggle";
 import { changelog } from "./changelog";
 import "./style.css";
+import logoPrimary from "./brand/Logos/arcsyn-primary.svg";
+import logoReverse from "./brand/Logos/arcsyn-reverse.svg";
 
 const states = [
   "enrolling",
@@ -95,12 +98,13 @@ type Entry = {
   occurred_at: string;
   reason: string;
 };
+// Brand registry state colors. Enrolling has no brand state, so it uses the neutral pair.
 const colors = {
-  enrolling: "bg-sky-50 text-sky-800",
-  pending: "bg-amber-50 text-amber-800",
-  approved: "bg-teal-50 text-teal-800",
-  quarantined: "bg-violet-50 text-violet-800",
-  revoked: "bg-rose-50 text-rose-800",
+  enrolling: "bg-muted text-muted-foreground",
+  pending: "bg-(--state-pending-bg) text-(--state-pending)",
+  approved: "bg-(--state-approved-bg) text-(--state-approved)",
+  quarantined: "bg-(--state-quarantined-bg) text-(--state-quarantined)",
+  revoked: "bg-(--state-revoked-bg) text-(--state-revoked)",
 };
 const icons = {
   enrolling: Hourglass,
@@ -165,14 +169,19 @@ function useUser() {
   if (!user) throw new Error("Not signed in");
   return user;
 }
-function Logo() {
+/** The supplied logo artwork: primary on light surfaces, reverse on navy or dark ones. */
+function Logo({ surface = "page" }: { surface?: "page" | "navy" }) {
+  const { resolved } = useTheme();
+  const reverse = surface === "navy" || resolved === "dark";
   return (
-    <div className="flex gap-2.5 items-center font-bold text-lg tracking-tight">
-      <span className="p-2 bg-teal-800 rounded-xl text-white">
-        <Network size={20} />
-      </span>
-      ArcSyn
-    </div>
+    <img
+      src={reverse ? logoReverse : logoPrimary}
+      alt="Arcsyn"
+      // 28 px tall keeps the full logo above its 124 px minimum width.
+      className="h-7 w-auto"
+      width={133}
+      height={28}
+    />
   );
 }
 function SignIn({
@@ -188,9 +197,10 @@ function SignIn({
     onSuccess: onSignedIn,
   });
   return (
-    <main className="min-h-screen grid place-items-center bg-slate-100 px-5">
+    <main className="min-h-screen grid place-items-center px-5">
+      <ModeToggle className="fixed top-4 right-4" />
       <form
-        className="w-full max-w-sm bg-white p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6"
+        className="w-full max-w-sm bg-card p-8 rounded-lg border border-border shadow-sm space-y-6"
         onSubmit={(e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
@@ -203,7 +213,7 @@ function SignIn({
         <Logo />
         <div>
           <h1 className="text-2xl">Sign in</h1>
-          <p className="mt-1 text-slate-500 text-sm">
+          <p className="mt-1 text-muted-foreground text-sm">
             Enroll devices, review them and decide which ones connect.
           </p>
         </div>
@@ -227,12 +237,12 @@ function SignIn({
           />
         </label>
         {auth.error ? (
-          <p role="alert" className="text-sm text-rose-700">
+          <p role="alert" className="text-sm text-destructive">
             {auth.error.message}
           </p>
         ) : (
           expired && (
-            <p role="alert" className="text-sm text-rose-700">
+            <p role="alert" className="text-sm text-destructive">
               Your session ended. Sign in again.
             </p>
           )
@@ -274,10 +284,10 @@ function Shell() {
   const admin = session.user.role === "admin";
   return (
     <UserContext.Provider value={session.user}>
-      <header className="bg-white border-b border-slate-200">
+      <header className="navy-surface">
         <div className="mx-auto px-5 max-w-6xl flex flex-wrap items-center gap-x-10">
-          <div className="my-4">
-            <Logo />
+          <div className="my-4 py-1">
+            <Logo surface="navy" />
           </div>
           <nav className="flex self-stretch max-sm:order-last max-sm:w-full min-h-12 gap-3 max-sm:gap-0 overflow-x-auto">
             <Link to="/" activeOptions={{ exact: true }}>
@@ -298,13 +308,15 @@ function Shell() {
             )}
           </nav>
           <div className="ml-auto flex gap-4 items-center">
-            <span className="text-xs font-medium text-slate-500">
+            <span className="text-xs font-bold text-arc-frost">
               {session.user.username} · {session.user.role}
             </span>
+            <ModeToggle className="text-arc-frost hover:bg-arc-steel hover:text-arc-white" />
             <Button
               variant="ghost"
               size="icon"
               aria-label="Sign out"
+              className="text-arc-frost hover:bg-arc-steel hover:text-arc-white"
               onClick={async () => {
                 onUnauthorized = null;
                 await api("logout", {}).catch(() => undefined);
@@ -329,7 +341,7 @@ function Badge({ status }: { status: Status }) {
   return (
     <span
       className={
-        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs capitalize font-semibold " +
+        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs capitalize font-bold " +
         colors[status]
       }
     >
@@ -340,7 +352,7 @@ function Badge({ status }: { status: Status }) {
 }
 function Panel({ children }: { children: ReactNode }) {
   return (
-    <section className="mt-6 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+    <section className="mt-6 bg-card border border-border rounded-lg shadow-xs overflow-hidden">
       {children}
     </section>
   );
@@ -364,7 +376,7 @@ function Dialog({
         <div className="flex items-center justify-between">
           <h2
             id="dialog-title"
-            className="font-semibold text-xl tracking-tight break-all"
+            className="font-bold text-xl tracking-tight break-all"
           >
             {title}
           </h2>
@@ -388,7 +400,7 @@ function Actions({ children }: { children: ReactNode }) {
 }
 function Alert({ children }: { children: ReactNode }) {
   return (
-    <p role="alert" className="text-sm text-rose-700">
+    <p role="alert" className="text-sm text-destructive">
       {children}
     </p>
   );
@@ -415,7 +427,7 @@ function Command({ text, label }: { text: string; label: string }) {
     <div className="space-y-2">
       <pre
         aria-label={label}
-        className="font-mono text-xs whitespace-pre-wrap break-all bg-slate-50 border border-slate-200 rounded-lg p-3"
+        className="font-mono text-xs whitespace-pre-wrap break-all bg-(--code-bg) border border-border rounded-lg p-3"
       >
         {text}
       </pre>
@@ -444,7 +456,7 @@ function EnrollmentKey({
         label="Enrollment command"
         text={`arcsyn-agent enroll --server ${location.origin} --key ${issued.enrollment_key}`}
       />
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-muted-foreground">
         The agent creates the device's WireGuard key pair locally and sends only
         the public key. The device then waits for your review.
       </p>
@@ -493,14 +505,14 @@ function AddDevice({ close }: { close: () => void }) {
         </label>
         <label>
           WireGuard public key{" "}
-          <span className="font-normal text-slate-500">(optional)</span>
+          <span className="font-normal text-muted-foreground">(optional)</span>
           <input
             name="public_key"
             autoComplete="off"
             placeholder="Leave blank to issue an enrollment key"
           />
         </label>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted-foreground">
           Leave the key blank and the registry issues a single-use enrollment
           key for the agent. Never enter a private key.
         </p>
@@ -553,9 +565,9 @@ function Peers({
   );
   const error = add.error ?? remove.error ?? peers.error;
   return (
-    <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3">
-      <legend className="px-1 text-sm font-semibold">Peers</legend>
-      <p className="text-xs text-slate-500">
+    <fieldset className="space-y-3 rounded-lg border border-border p-3">
+      <legend className="px-1 text-sm font-bold">Peers</legend>
+      <p className="text-xs text-muted-foreground">
         Approval alone grants no access. While both are approved, this device
         and its peers receive each other's tunnel configuration.
       </p>
@@ -563,7 +575,7 @@ function Peers({
         <ul className="space-y-2">
           {peers.data.map((p) => (
             <li key={p.id} className="flex items-center gap-3 text-sm">
-              <span className="font-semibold break-all">{p.name}</span>
+              <span className="font-bold break-all">{p.name}</span>
               <Badge status={p.state} />
               <Button
                 type="button"
@@ -580,7 +592,7 @@ function Peers({
           ))}
         </ul>
       ) : (
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted-foreground">
           {peers.isPending ? "Loading…" : "No peers yet."}
         </p>
       )}
@@ -689,26 +701,26 @@ function Review({
               {device.public_key}
             </p>
           ) : (
-            <p className="mt-3 text-sm text-slate-500">
+            <p className="mt-3 text-sm text-muted-foreground">
               No public key yet. Waiting for the agent to enroll.
             </p>
           )}
           {device.owner && (
-            <p className="mt-2 text-xs text-slate-500">
+            <p className="mt-2 text-xs text-muted-foreground">
               Enrolled from the agent by {device.owner}
             </p>
           )}
           {device.public_key && (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-              <dt className="text-slate-500">Address</dt>
+              <dt className="text-muted-foreground">Address</dt>
               <dd className="font-mono">
                 {device.address ?? "Assigned on first approval"}
               </dd>
-              <dt className="text-slate-500">Endpoint</dt>
+              <dt className="text-muted-foreground">Endpoint</dt>
               <dd className="font-mono break-all">
                 {device.endpoint ?? "Not published"}
               </dd>
-              <dt className="text-slate-500">Agent last seen</dt>
+              <dt className="text-muted-foreground">Agent last seen</dt>
               <dd>
                 {device.last_seen
                   ? new Date(device.last_seen).toLocaleString()
@@ -721,8 +733,8 @@ function Review({
           <Peers device={device} onChanged={reload} />
         )}
         {device.state === "enrolling" && (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
-            <p className="text-sm text-slate-600">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+            <p className="text-sm text-muted-foreground">
               Lost or expired key? Issuing a new one cancels the old one.
             </p>
             <Button
@@ -740,7 +752,7 @@ function Review({
           </div>
         )}
         {options.length === 0 ? (
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-muted-foreground">
             This record is revoked. No further decisions are possible.
           </p>
         ) : (
@@ -768,7 +780,7 @@ function Review({
                 placeholder="Enter a review note"
               />
             </label>
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted-foreground">
               Revocation is permanent for this record. Decisions only update the
               lab registry.
             </p>
@@ -806,8 +818,8 @@ function Devices() {
         accessorKey: "name",
         header: "Device",
         cell: ({ row }) => (
-          <span className="flex gap-2 items-center font-semibold">
-            <Monitor size={16} className="text-slate-400" />
+          <span className="flex gap-2 items-center font-bold">
+            <Monitor size={16} className="text-muted-foreground" />
             {row.original.name}
           </span>
         ),
@@ -823,11 +835,13 @@ function Devices() {
         cell: ({ row }) => {
           const key = row.original.public_key;
           return key ? (
-            <code title={key} className="text-xs text-slate-500">
+            <code title={key} className="text-xs text-muted-foreground">
               {key.slice(0, 10)}…{key.slice(-7)}
             </code>
           ) : (
-            <span className="text-xs text-slate-400">Awaiting enrollment</span>
+            <span className="text-xs text-muted-foreground">
+              Awaiting enrollment
+            </span>
           );
         },
       },
@@ -835,7 +849,9 @@ function Devices() {
         accessorKey: "owner",
         header: "Enrolled by",
         cell: ({ row }) => (
-          <span className="text-slate-500">{row.original.owner ?? "—"}</span>
+          <span className="text-muted-foreground">
+            {row.original.owner ?? "—"}
+          </span>
         ),
       },
       {
@@ -845,7 +861,7 @@ function Devices() {
           row.original.address ? (
             <code className="text-xs">{row.original.address}</code>
           ) : (
-            <span className="text-slate-400">—</span>
+            <span className="text-muted-foreground">—</span>
           ),
       },
       { accessorKey: "revision", header: "Revision" },
@@ -854,7 +870,7 @@ function Devices() {
         header: () => <span className="sr-only">Actions</span>,
         cell: ({ row }) =>
           row.original.state === "revoked" ? (
-            <span className="text-slate-400 text-xs">Closed</span>
+            <span className="text-muted-foreground text-xs">Closed</span>
           ) : (
             <Button
               size="sm"
@@ -892,7 +908,7 @@ function Devices() {
       <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
           <h1>Devices</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-muted-foreground">
             Issue enrollment keys, review devices and peer approved ones to give
             them a tunnel.
           </p>
@@ -910,12 +926,14 @@ function Devices() {
               key={s}
               aria-pressed={filter === s}
               onClick={() => setFilter(filter === s ? "all" : s)}
-              className="flex items-center gap-3 p-4 border border-slate-200 bg-white rounded-xl cursor-pointer hover:border-teal-600 aria-pressed:border-teal-700 aria-pressed:ring-1 aria-pressed:ring-teal-700"
+              className="flex items-center gap-3 p-4 border border-border bg-card rounded-lg cursor-pointer hover:border-arc-slate aria-pressed:border-arc-rust aria-pressed:ring-1 aria-pressed:ring-arc-rust"
             >
               <span className={"p-2 rounded-lg max-lg:hidden " + colors[s]}>
                 <Icon size={20} />
               </span>
-              <span className="text-sm text-slate-600 capitalize">{s}</span>
+              <span className="text-sm text-muted-foreground capitalize">
+                {s}
+              </span>
               <strong className="ml-auto text-xl">
                 {isPending || error
                   ? "—"
@@ -929,7 +947,7 @@ function Devices() {
         <div className="p-4 flex gap-3 items-center flex-wrap">
           <div className="relative">
             <Search
-              className="absolute top-3 left-3 text-slate-400"
+              className="absolute top-3 left-3 text-muted-foreground"
               size={16}
             />
             <input
@@ -946,7 +964,7 @@ function Devices() {
               Clear status <X />
             </Button>
           )}
-          <span className="ml-auto text-slate-500 text-sm">
+          <span className="ml-auto text-muted-foreground text-sm">
             {table.getRowModel().rows.length} of {data.length} devices
           </span>
         </div>
@@ -978,8 +996,8 @@ function Devices() {
           </table>
         </div>
         {(!table.getRowModel().rows.length || error) && (
-          <div className="text-center p-12 text-slate-500 text-sm">
-            <KeyRound className="mx-auto mb-3 text-slate-400" />
+          <div className="text-center p-12 text-muted-foreground text-sm">
+            <KeyRound className="mx-auto mb-3 text-muted-foreground" />
             {error?.message ??
               (isPending
                 ? "Loading devices…"
@@ -1010,7 +1028,7 @@ function MyDevices() {
   return (
     <>
       <h1>My devices</h1>
-      <p className="mt-1 text-slate-500 text-sm">
+      <p className="mt-1 text-muted-foreground text-sm">
         Enroll a device by running this on it. An administrator reviews every
         device before it receives access.
       </p>
@@ -1023,18 +1041,18 @@ function MyDevices() {
       <Panel>
         {error && <p className="p-6">{error.message}</p>}
         {!data.length && !error && (
-          <p className="p-6 text-sm text-slate-500">
+          <p className="p-6 text-sm text-muted-foreground">
             {isPending ? "Loading…" : "No devices enrolled yet."}
           </p>
         )}
         {data.map((d) => (
           <article
             key={d.id}
-            className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-4 items-center"
+            className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-4 items-center"
           >
             <Badge status={d.state} />
             <strong className="break-all">{d.name}</strong>
-            <code className="text-xs text-slate-500 break-all">
+            <code className="text-xs text-muted-foreground break-all">
               {d.public_key}
             </code>
           </article>
@@ -1062,7 +1080,7 @@ function Audit() {
   return (
     <>
       <h1>Audit log</h1>
-      <p className="mt-1 text-slate-500 text-sm">
+      <p className="mt-1 text-muted-foreground text-sm">
         Latest 200 registry changes in local time.
       </p>
       <Panel>
@@ -1079,17 +1097,17 @@ function Audit() {
         {data.map((e) => (
           <article
             key={e.id}
-            className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-4 items-start"
+            className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-4 items-start"
           >
             <Badge status={e.state} />
             <div className="min-w-0 flex-1">
               <strong className="break-all">{e.name}</strong>
               <p className="text-sm mt-1 break-words">{e.reason}</p>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-muted-foreground mt-1">
                 {e.actor} · {e.prior_state ?? "new"} → {e.state}
               </p>
             </div>
-            <time className="text-slate-500 text-xs">
+            <time className="text-muted-foreground text-xs">
               {new Date(e.occurred_at).toLocaleString()}
             </time>
           </article>
@@ -1103,7 +1121,7 @@ function Inline({ text }: { text: string }) {
   const plain = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
   return plain.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) =>
     part.startsWith("`") ? (
-      <code key={i} className="text-xs bg-slate-100 rounded px-1 py-0.5">
+      <code key={i} className="text-xs bg-(--code-bg) rounded px-1 py-0.5">
         {part.slice(1, -1)}
       </code>
     ) : part.startsWith("**") ? (
@@ -1125,7 +1143,7 @@ function Changelog() {
   return (
     <>
       <h1>Change log</h1>
-      <p className="mt-1 text-slate-500 text-sm">
+      <p className="mt-1 text-muted-foreground text-sm">
         Each component is versioned independently as major.minor.bugfix. From
         comparison.md, as of this build.
       </p>
@@ -1145,15 +1163,17 @@ function Changelog() {
                   aria-controls="changelog-panel"
                   onClick={() => select(i)}
                   className={
-                    "text-left bg-white border rounded-xl p-4 shadow-xs hover:border-teal-700 " +
+                    "text-left bg-card border rounded-lg p-4 shadow-xs hover:border-arc-slate " +
                     (i === selected
-                      ? "border-teal-700 ring-1 ring-teal-700"
-                      : "border-slate-200")
+                      ? "border-arc-rust ring-1 ring-arc-rust"
+                      : "border-border")
                   }
                 >
-                  <span className="text-sm text-slate-500">{c.name}</span>
-                  <p className="text-2xl font-bold font-mono">{c.version}</p>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <span className="text-sm text-muted-foreground">
+                    {c.name}
+                  </span>
+                  <p className="text-2xl font-mono">{c.version}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
                     <Inline text={c.covers ?? ""} />
                   </p>
                 </button>
@@ -1163,7 +1183,9 @@ function Changelog() {
           <div
             role="tablist"
             aria-label="Components"
-            className="mt-6 flex gap-1 overflow-x-auto border-b border-slate-200"
+            // The base line is an inset shadow, so tab underlines cover it without overflowing:
+            // any vertical overflow would give this scroller a vertical scrollbar.
+            className="mt-6 flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--border)]"
             onKeyDown={(e) => {
               const last = changelog.length - 1;
               const next = {
@@ -1190,10 +1212,10 @@ function Changelog() {
                 tabIndex={i === selected ? 0 : -1}
                 onClick={() => select(i)}
                 className={
-                  "shrink-0 whitespace-nowrap px-4 py-2.5 -mb-px border-b-[3px] text-sm font-semibold " +
+                  "shrink-0 whitespace-nowrap px-4 py-2.5 border-b-[3px] text-sm font-bold " +
                   (i === selected
-                    ? "border-teal-700 text-teal-800"
-                    : "border-transparent text-slate-500 hover:text-slate-800")
+                    ? "border-arc-rust text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground")
                 }
               >
                 {c.name}
@@ -1210,34 +1232,34 @@ function Changelog() {
             role="tabpanel"
             id="changelog-panel"
             aria-labelledby={"changelog-tab-" + selected}
-            className="mt-4 bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden"
+            className="mt-4 bg-card border border-border rounded-lg shadow-xs overflow-hidden"
           >
-            <h2 className="px-5 py-4 border-b border-slate-100 text-lg font-semibold flex items-baseline gap-3">
+            <h2 className="px-5 py-4 border-b border-border text-lg font-bold flex items-baseline gap-3">
               {current.name}
               {current.version && (
-                <span className="text-sm font-mono text-slate-500">
+                <span className="text-sm font-mono text-muted-foreground">
                   {current.version}
                 </span>
               )}
             </h2>
             {current.releases.length === 0 && (
-              <p className="p-5 text-sm text-slate-500">No entries yet.</p>
+              <p className="p-5 text-sm text-muted-foreground">
+                No entries yet.
+              </p>
             )}
             {current.releases.map((r, i) => (
               <article
                 key={i}
-                className="p-5 border-b last:border-b-0 border-slate-100 flex flex-wrap gap-x-5 gap-y-2"
+                className="p-5 border-b last:border-b-0 border-border flex flex-wrap gap-x-5 gap-y-2"
               >
                 <div className="w-36 max-sm:w-full shrink-0 space-y-1">
-                  {r.version && (
-                    <p className="font-mono font-semibold">{r.version}</p>
-                  )}
+                  {r.version && <p className="font-mono">{r.version}</p>}
                   {r.breaking && (
-                    <span className="inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold bg-rose-100 text-rose-800">
+                    <span className="inline-block rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-revoked-bg) text-(--state-revoked)">
                       Breaking
                     </span>
                   )}
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-muted-foreground">
                     {r.date && <time dateTime={r.date}>{r.date}</time>}
                     {r.date && r.commit && " · "}
                     {r.commit && <code>{r.commit}</code>}
@@ -1279,7 +1301,7 @@ function PasswordField({ label }: { label: string }) {
           Generate
         </Button>
       </div>
-      <span className="block mt-1 text-xs font-normal text-slate-500">
+      <span className="block mt-1 text-xs font-normal text-muted-foreground">
         12 to 128 characters. Share it with the user over a private channel.
       </span>
     </label>
@@ -1361,7 +1383,7 @@ function ResetPassword({
         }}
       >
         <PasswordField label="New password" />
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted-foreground">
           This signs the user out everywhere.
         </p>
         {reset.error && <Alert>{reset.error.message}</Alert>}
@@ -1393,7 +1415,7 @@ function Users() {
       <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
           <h1>Users</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-muted-foreground">
             Accounts sign in to this console and to the agent with a username
             and password.
           </p>
@@ -1405,7 +1427,7 @@ function Users() {
       </div>
       <Panel>
         {(error || toggle.error) && (
-          <p role="alert" className="p-4 text-sm text-rose-700">
+          <p role="alert" className="p-4 text-sm text-destructive">
             {(error ?? toggle.error)?.message}
           </p>
         )}
@@ -1426,16 +1448,20 @@ function Users() {
             <tbody>
               {data.map((a) => (
                 <tr key={a.id}>
-                  <td className="font-semibold">{a.username}</td>
+                  <td className="font-bold">{a.username}</td>
                   <td className="capitalize">{a.role}</td>
                   <td>
                     {a.disabled ? (
-                      <span className="text-rose-700">Disabled</span>
+                      <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-revoked-bg) text-(--state-revoked)">
+                        Disabled
+                      </span>
                     ) : (
-                      <span className="text-teal-800">Active</span>
+                      <span className="rounded-full px-2.5 py-0.5 text-xs font-bold bg-(--state-approved-bg) text-(--state-approved)">
+                        Active
+                      </span>
                     )}
                   </td>
-                  <td className="text-slate-500">
+                  <td className="text-muted-foreground">
                     {new Date(a.created_at).toLocaleDateString()}
                   </td>
                   <td>
@@ -1506,7 +1532,9 @@ const router = createRouter({
   ]),
 });
 createRoot(document.getElementById("root")!).render(
-  <QueryClientProvider client={queryClient}>
-    <RouterProvider router={router} />
-  </QueryClientProvider>,
+  <ThemeProvider defaultTheme="dark">
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  </ThemeProvider>,
 );

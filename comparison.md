@@ -21,7 +21,7 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 | Component | Version | Covers |
 |---|---|---|
 | Backend | 0.3.0 | Registry server, API, database migrations |
-| Frontend | 0.5.0 | Admin console (`ui/`) |
+| Frontend | 0.6.0 | Admin console (`ui/`) |
 | Agent | 0.3.0 | `arcsyn-agent` device client |
 | Deployment | 0.4.0 | Dockerfile, Compose file, `lab.py` |
 
@@ -195,6 +195,7 @@ Each ArcSyn component is versioned independently as major.minor.bugfix. While a 
 | Terraform provider | ✅ | ❌ | |
 | Ansible collection | ✅ | ❌ | |
 | MCP server | ✅ | ❌ | |
+| Dark mode, switchable | ❔ | ✅ | ArcSyn: dark by default; Light, Dark or System |
 | Component versions and change log in the console | ❔ | ✅ | ArcSyn: admin **Change log** page with a tab per component, built from this file |
 | Configuration versioning | ❔ | ✅ | ArcSyn configs carry a content hash; agents apply only changes |
 
@@ -232,7 +233,8 @@ Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first t
 
 ### Frontend
 
-- **0.5.0** (2026-12-23): Change log shows one tab per component, including Project, with only the selected history visible. The version cards open their tab; arrow keys, Home and End move between tabs.
+- **0.6.0** (2026-12-23): Restyled to the Arcsyn brand (`brand/brand.md`): navy header with the reverse logo, full primary logo on sign-in, Space Grotesk headings, Inter text, DM Mono data, brand state colors, navy primary buttons, rust marking the current page and selection, Oxide and Peach focus rings, and the brand favicons. Fonts and logos ship as files under `ui/src/brand/`, so the CSP needs no change. Dark mode is the default, using the brand dark palette; a theme menu in the header and on sign-in switches between Light, Dark and System, remembered per browser and applied before first paint (shadcn/ui Vite pattern). Account states show as labelled pills. Fix: the change log tab bar no longer shows a vertical scrollbar on Windows.
+- **0.5.0** (2026-12-23, `004277c`): Change log shows one tab per component, including Project, with only the selected history visible. The version cards open their tab; arrow keys, Home and End move between tabs.
 - **0.4.0** (2026-12-23, `6344afc`): **Change log** page for administrators, showing each component's version and history from comparison.md as of the build. The navigation scrolls sideways on phones instead of widening the page.
 - **0.3.0** (2026-12-23, `521c9aa`): Renamed to ArcSyn; replaced the stale "Tunnels are disabled" copy.
 - **0.2.0** (2026-12-23, `074a810`): Address column; connection details and Peers section in the review dialog. Fix: table rows keyed by device, so a re-sort can no longer open the wrong device's review.
@@ -253,6 +255,8 @@ Newest first. Versions 0.1.0 to 0.3.0 were assigned retroactively to the first t
 
 ### Project
 
+- 2026-12-23: `tests/browser.py` checks the dark default, the theme menu, persistence across a reload and that the theme script loads before the app.
+- 2026-12-23: Recaptured `docs/registry.png` with the new styling.
 - 2026-12-23: `tests/browser.py` checks each change log tab, keyboard navigation and the version cards.
 - 2026-12-23 (`6344afc`): AGENTS.md defines the change-log entry format the console parses; `tests/browser.py` checks the change log page against comparison.md.
 - 2026-12-23 (`6344afc`): Added AGENTS.md rules for versioning and this change log; manifests now report the component versions (the agent has its own `AGENT_VERSION`). No component version change.

@@ -1,6 +1,6 @@
 # Verification
 
-Covers backend 0.3.0, frontend 0.5.0, agent 0.3.0 and deployment 0.4.0. The tunnel test last ran on deployment 0.3.0; 0.4.0 changed only the console build. See [component versions](../comparison.md#versions).
+Covers backend 0.3.0, frontend 0.6.0, agent 0.3.0 and deployment 0.4.0. The tunnel test last ran on deployment 0.3.0; 0.4.0 changed only the console build. See [component versions](../comparison.md#versions).
 
 Last run 2026-12-23 on Windows 11 (arm64) with Docker 29.10 (WSL2 kernel 6.18) and Python 3.15. Rust ran in the `rust:1.90-bookworm` image.
 

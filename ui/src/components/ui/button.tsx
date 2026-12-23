@@ -3,15 +3,15 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 [&_svg]:size-4",
+  "inline-flex items-center justify-center gap-2 rounded-lg text-sm font-bold transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&_svg]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-teal-800 text-white hover:bg-teal-900",
-        outline:
-          "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
-        ghost: "hover:bg-slate-100 text-slate-600",
-        destructive: "bg-rose-700 text-white hover:bg-rose-800",
+        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        outline: "border border-border bg-card text-foreground hover:bg-muted",
+        ghost: "text-muted-foreground hover:bg-muted hover:text-foreground",
+        destructive:
+          "bg-destructive text-destructive-foreground hover:bg-destructive/90",
       },
       size: { default: "h-10 px-4", sm: "h-8 px-3 text-xs", icon: "size-10" },
     },
